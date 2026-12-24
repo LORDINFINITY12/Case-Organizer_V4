@@ -12,7 +12,7 @@
   if (!bodyEl) return;
 
   const ADMIN = CASEORG_IS_ADMIN;
-  const CASE_FOLDERS = ['Primary Documents', 'Case Laws', 'Legal Notices', 'Invoices'];
+  const CASE_FOLDERS = ['Primary Documents', 'Case Laws', 'Legal Notices', 'Invoices', 'Judgments & Orders', 'Office Reports'];
   const PLACES = {
     recent: { name: 'Recent', icon: 'fa-regular fa-clock', get: 'recent', empty: 'Nothing here yet' },
     starred: { name: 'Starred', icon: 'fa-regular fa-star', get: 'starred', empty: 'Star a file or folder to find it here' },

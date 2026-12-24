@@ -295,11 +295,11 @@
     renderMonthGrid();
   }
 
-  /** "Item 14 · SLP (Crl.) 678/2026 · Supreme Court of India · Room 3", as HTML. */
+  /** "Item 14, SLP (Crl.) 678/2026, Supreme Court of India, Court 3", as HTML. */
   function courtLine(ev) {
     const c = ev.court || {};
     return [ev.item_no && `Item ${ev.item_no}`, c.case_no || (c.diary_no && `Diary ${c.diary_no}`), c.court,
-      ev.court_room && `Room ${ev.court_room}`].filter(Boolean).map(esc).join(' · ');
+      ev.court_room && `Court ${ev.court_room}`].filter(Boolean).map(esc).join(', ');
   }
 
   /* ---------- day agenda ---------- */
@@ -677,49 +677,36 @@
   }
   /* ---------- court details of a hearing ---------- */
 
-  let filings = null;               // of the case picked; null until they have loaded
-  let filingsAsked = 0;
+  let usual = null;                 // court details of the case picked; null until they have loaded
+  let courtAsked = 0;
 
-  function showFiling(bench) {
-    const f = (filings || []).find((x) => String(x.id) === $id('ev-filing').value);
+  function showCourt(bench = '') {
+    const c = usual || {};
     const known = $id('ev-court-known');
-    known.textContent = f ? [f.court, f.case_no, f.diary_no && `Diary ${f.diary_no}`, f.cnr && `CNR ${f.cnr}`].filter(Boolean).join(' · ') : '';
+    known.textContent = [c.court, c.case_no, c.diary_no && `Diary No. ${c.diary_no}`, c.cnr && `CNR ${c.cnr}`].filter(Boolean).join(', ');
     known.hidden = !known.textContent;
-    $id('ev-bench').value = bench || (f ? f.bench : '');
+    $id('ev-bench').value = bench || c.bench || '';
   }
 
-  /** The filings of a case; the newest is chosen for a new hearing. */
-  async function loadFilings(year, month, caseName, existing) {
-    const mine = ++filingsAsked;
-    filings = null;
-    const sel = $id('ev-filing');
-    sel.innerHTML = '<option value="">Not in a filing</option>';
-    sel.value = '';
-    showFiling();
+  async function loadCourt(year, month, caseName, existing) {
+    const mine = ++courtAsked;
+    usual = null;
+    showCourt(existing?.bench);
     if (!year || !month || !caseName) return;
     const data = await api(`/api/case?${new URLSearchParams({ year, month, case: caseName })}`);
-    if (mine !== filingsAsked || !data.ok) return;     // another case was picked meanwhile
-    filings = data.filings;
-    filings.forEach((f) => {
-      const o = document.createElement('option');
-      o.value = f.id; o.textContent = f.label; sel.appendChild(o);
-    });
-    sel.value = String((existing ? existing.filing_id : filings[0]?.id) || '');
-    showFiling(existing && existing.bench);
+    if (mine !== courtAsked || !data.ok) return;       // another case was picked meanwhile
+    usual = data.court;
+    showCourt(existing?.bench);
   }
 
   function courtPayload() {
-    const f = (filings || []).find((x) => String(x.id) === $id('ev-filing').value);
     const bench = $id('ev-bench').value.trim();
     return {
-      // Unknown filings are left for the server to settle, never cleared.
-      ...(filings ? { filing_id: $id('ev-filing').value } : {}),
       item_no: $id('ev-item').value,
       court_room: $id('ev-room').value,
-      ...(filings || bench ? { bench: f && bench === f.bench ? '' : bench } : {}),
+      ...(usual || bench ? { bench: bench === usual?.bench ? '' : bench } : {}),      // the usual bench is not repeated
     };
   }
-  $id('ev-filing')?.addEventListener('change', () => showFiling());
 
   function syncEventTypeFields() {
     const t = $id('ev-type').value;
@@ -901,9 +888,9 @@
     syncEventTypeFields();
 
     if (!eventPicker) {
-      eventPicker = initCasePicker('ev', null, (y, m, c) => loadFilings(y, m, c));
+      eventPicker = initCasePicker('ev', null, (y, m, c) => loadCourt(y, m, c));
       wireCaseSearch('ev-case-q', 'ev-case-q-btn', 'ev-case-results',
-        (y, m, c) => { eventPicker.set(y, m, c); loadFilings(y, m, c); });
+        (y, m, c) => { eventPicker.set(y, m, c); loadCourt(y, m, c); });
     }
     const evSearch = $id('ev-case-q').parentElement;
     $id('ev-case-q').value = '';
@@ -912,7 +899,7 @@
     $id('ev-room').value = existing ? (existing.court_room || '') : '';
     const at = existing || {};
     const at0 = existing ? null : eventPicker.get();       // the lists keep the last case picked
-    await loadFilings(at.case_year || at0?.year, at.case_month || at0?.month, at.case_name || at0?.case, existing);
+    await loadCourt(at.case_year || at0?.year, at.case_month || at0?.month, at.case_name || at0?.case, existing);
     if (existing) {
       await eventPicker.set(existing.case_year, existing.case_month, existing.case_name);
       eventPicker.lock(true);

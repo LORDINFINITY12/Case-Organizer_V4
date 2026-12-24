@@ -1,0 +1,47 @@
+/* The office report, typed on the invoice's sheet and set like its PDF. */
+.report-sheet { font: 16px/1.4 "Times New Roman", "Liberation Serif", Times, serif; color: #111; }
+[data-theme='dark'] .report-sheet { color: #e6e6e6; }
+.invoice-actions > a { display: inline-flex; align-items: center; text-decoration: none; }
+#report-said { margin: 0; }
+#report-said.is-wrong { color: #dc4848; }
+[data-theme='dark'] #report-said.is-wrong { color: #ff8a8a; }
+.report-sheet .rp-head { text-align: center; }
+.rp-head > * { margin: 0 0 3px; }
+.rp-head [data-f="court"], .rp-head [data-f="case_no"] { font-weight: 700; }
+.rp-head [data-f="court"] { text-transform: uppercase; }
+.rp-head [data-f="court"]:empty { text-transform: none; }
+.rp-head h2 { margin: 14px 0 16px; font-size: 16px; text-decoration: underline; }
+.rp-place { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 10px; font-weight: 700; }
+.rp-place > div { text-align: right; }
+.rp-place p { margin: 0 0 3px; }
+.report-sheet .rp-place .invoice-field { min-width: 0; }
+.report-sheet .rp-bench { margin: 0; }
+.report-sheet .rp-bench .invoice-field { display: inline; }
+.report-sheet h3 { margin: 20px 0 6px; font-size: 16px; }
+.report-sheet h3.is-unused { color: var(--muted); font-weight: 400; }
+.rp-hearing { position: relative; margin-bottom: 8px; padding-right: 26px; }
+.rp-hearing > .invoice-remove { position: absolute; top: 0; right: 0; }
+.rp-order { box-sizing: border-box; padding: 4px 24px 4px 36px; font-style: italic; text-align: justify; }
+.report-sheet .description-field { min-height: 1.4em; }
+.report-sheet table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.report-sheet :is(th, td) { padding: 4px 7px; border: 1px solid currentColor; text-align: left; vertical-align: top; }
+.report-sheet td .invoice-field { display: block; min-width: 0; min-height: 1.4em; }
+.report-sheet .rp-x { width: 22px; padding: 4px 0; border: 0; }
+.report-sheet :is(.invoice-add, .invoice-remove) { font-family: Inter, sans-serif; }
+.report-sheet .invoice-add { margin-right: 18px; font-size: 13px; }
+
+@media (max-width: 767px) {
+  .rp-place > .invoice-field { width: 130px; }
+  .rp-place p { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .report-sheet .rp-place p .invoice-field { width: 64px; text-align: center; }
+  .report-sheet .rp-bench .invoice-field { display: block; }
+  .rp-hearing { padding-right: 0; }
+  .rp-hearing > .invoice-remove { top: -8px; z-index: 1; }
+  .report-sheet table, .report-sheet tbody { display: block; }
+  .report-sheet thead { display: none; }
+  .report-sheet tr { position: relative; display: grid; gap: 6px; margin-bottom: 10px; padding: 34px 12px 12px; border: 1px solid var(--input-border, #cfd6e4); border-radius: 12px; }
+  .report-sheet td { padding: 0; border: 0; }
+  .report-sheet td::before { content: attr(data-label); color: var(--muted); font: 12px Inter, sans-serif; }
+  .report-sheet .rp-x { position: absolute; top: 6px; right: 10px; }
+  .report-sheet .rp-x::before { content: none; }
+}

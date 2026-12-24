@@ -4,9 +4,7 @@
 (function () {
   'use strict';
 
-  const { day } = Court;
-  const make = (tag, cls, text) => Object.assign(el(tag, cls), text === undefined ? {} : { textContent: text });
-  const icon = (name) => `<i class="fa-solid ${name}" aria-hidden="true"></i>`;
+  const { day, make, icon, button } = Court;
   const caseOf = (h) => ({ year: h.case_year, month: h.case_month, case: h.case_name });
   const SHOWN = 5;
 
@@ -33,7 +31,7 @@
       const tr = tb.insertRow();
       const link = make('a', 'ct-caselink', h.case_name);
       link.href = Court.pageUrl(caseOf(h));
-      const court = [h.court?.court, h.court_room && `Room ${h.court_room}`].filter(Boolean).join(', ');
+      const court = [h.court?.court, h.court_room && `Court ${h.court_room}`].filter(Boolean).join(', ');
       const today = h.event_date === todayIso();
       [make('b', today ? 'ct-soon' : '', today ? 'Today' : day(h.event_date)), link,
         h.court?.case_no || (h.court?.diary_no && `Diary ${h.court.diary_no}`), court, h.item_no].forEach((v, i) => {
@@ -68,33 +66,47 @@
     const c = () => ({ year: rec.year, month: rec.month, case: rec.case });
     let view = null;
 
+    async function openNote() {
+      const r = await fetch(`/api/note/${[rec.year, rec.month, rec.case].map(encodeURIComponent).join('/')}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { alert('The note could not be opened.'); return; }
+      openNotesModal(data.content || '', data.content ? 'update' : 'create',
+        { kind: 'case', year: rec.year, month: rec.month, caseName: rec.case });
+    }
+
     async function draw() {
       const data = await Court.load(`/api/case?${Court.query(c())}`);
       const h = data.next_hearing;
-      const f = h?.court || data.filings[0];
       const grid = make('div', 'ct-quick-grid');
-      [['Filing', f?.label], ['Court', f?.court || data.court], ['Case No.', f?.case_no], ['Diary No.', f?.diary_no],
-        ['Next Hearing', h && day(h.event_date)], ['Item No.', h?.item_no], ['Court Room', h?.court_room], ['Bench', f?.bench]].forEach(([k, v]) => {
+      const judges = h?.court?.judges.length ? h.court.judges : data.court.judges;
+      [...Court.COURT.map(([k, label]) => [label, data.court[k]]), ['Next Hearing', h && day(h.event_date)], ['Item No.', h?.item_no],
+        ['Court Room', h?.court_room]].forEach(([k, v]) => {
         const box = make('div', v ? '' : 'is-empty');
         box.append(make('span', 'ct-label', k), make('b', '', v || '—'));
         grid.append(box);
       });
+      const bench = make('div', 'ct-quick-bench');
+      bench.append(make('span', 'ct-label', 'Bench'), Court.benchLine(judges, true));
+      grid.append(bench);
       const acts = make('div', 'ct-actions');
       const open = make('a', 'btn-primary');
       open.href = Court.pageUrl(c());
-      open.innerHTML = `${icon('fa-up-right-from-square')}<span>Open Case</span>`;
-      const act = (label, i, fn) => {
-        const x = make('button', 'btn-ghost');
-        x.type = 'button';
-        x.innerHTML = `${icon(i)}<span>${label}</span>`;
-        x.addEventListener('click', fn);
-        return x;
-      };
+      open.innerHTML = `${icon('fa-up-right-from-square')}<span>Open Full Case</span>`;
+      const files = make('a', 'btn-ghost');
+      files.href = `/files?${new URLSearchParams({ path: data.rel })}`;
+      files.innerHTML = `${icon('fa-folder-open')}<span>Browse Files</span>`;
+      const src = `/api/case-brief/file?${Court.query(c())}`;
+      const brief = button('Brief', 'fa-file-contract', () => openDocViewer({
+        src, name: `Brief - ${rec.case}.pdf`, downloadHref: `${src}&download=1`, opener: brief,
+      }));
+      brief.disabled = !data.brief;
+      brief.title = data.brief ? '' : 'This case has no brief yet';
       acts.append(open,
-        act('Add Files', 'fa-plus', () => openCaseInManage(rec.year, rec.month, rec.case)),
-        act('Add Hearing', 'fa-calendar-plus', async () => {
-          if (await Court.hearingForm(c(), data.filings)) { draw(); next(); }
-        }));
+        button('Add Files', 'fa-plus', () => openCaseInManage(rec.year, rec.month, rec.case)),
+        button('Add Hearing', 'fa-calendar-plus', async () => {
+          if (await Court.hearingForm(c(), data.court)) { draw(); next(); }
+        }),
+        files, button('Case Note', 'fa-note-sticky', openNote), brief);
       view.replaceChildren(grid, acts);
     }
 

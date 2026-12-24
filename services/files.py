@@ -43,7 +43,7 @@ STANDARD_SUBDIRS = (
     "Notes", "Court Copies", "Pleadings", "Judgments & Orders",
 )
 # Folders that sit directly in a case and hold files themselves.
-CASE_FOLDERS = ("Primary Documents", "Case Laws", "Legal Notices", "Invoices")
+CASE_FOLDERS = ("Primary Documents", "Case Laws", "Legal Notices", "Invoices", "Judgments & Orders", "Office Reports")
 # Kept on their own pages, which have records about them; only shown here.
 FIRM_FOLDERS = {
     "Case Law": "Case Law", "Invoices": "Invoices", "Legal_Notices": "Legal Notices",
@@ -262,7 +262,7 @@ def _free(path: Path) -> Path:
     return path.with_name(f"{stem} ({n}){suffix}")
 
 
-def _tree(path: Path) -> Iterator[Path]:
+def tree(path: Path) -> Iterator[Path]:
     """Every real file under *path*; links and hidden files are left out."""
     if path.is_symlink():
         return
@@ -281,7 +281,7 @@ def _tree(path: Path) -> Iterator[Path]:
 def measure(path: Path) -> Tuple[int, int]:
     """(files, bytes) under *path*."""
     count = size = 0
-    for item in _tree(path):
+    for item in tree(path):
         with suppress(OSError):
             size += item.stat().st_size
             count += 1
@@ -293,7 +293,7 @@ def _print(path: Path) -> List[int]:
     if path.is_file():
         st = path.stat()
         return [1, st.st_size, st.st_mtime_ns]
-    stats = [p.stat() for p in _tree(path)]
+    stats = [p.stat() for p in tree(path)]
     return [len(stats), sum(s.st_size for s in stats), max((s.st_mtime_ns for s in stats), default=0)]
 
 
@@ -475,22 +475,22 @@ class Op:
         is_dir = path.is_dir()
         count, size = measure(path)
         hearings: List[Any] = []
-        filings: List[Any] = []
+        noted: Dict[str, Any] = {}
         if len(parts) == 3:
             self.needs_admin = True
             ids = [r["id"] for r in self.conn.execute(
                 "SELECT id FROM case_events WHERE case_year = ? AND case_month = ? AND case_name = ?", parts)]
             hearings = [cal.snapshot_event(self.conn, i) for i in ids]
             cal.delete_case_events(self.conn, *parts)
-            filings = court.take_out(self.conn, parts)
+            noted = court.take_out(self.conn, parts)
         token, dest = self._hidden(BIN, path.name)
         self._rename(path, dest)
         _rekey(self.conn, rel, self.rel(dest))
         self.conn.execute(
-            "INSERT INTO bin_items (token, name, rel, is_dir, files, size, deleted_by, hearings, filings)"
+            "INSERT INTO bin_items (token, name, rel, is_dir, files, size, deleted_by, hearings, court)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (token, path.name, rel, int(is_dir), count, size, self.uid,
-             json.dumps(hearings, ensure_ascii=False, default=str), json.dumps(filings, ensure_ascii=False)))
+             json.dumps(hearings, ensure_ascii=False, default=str), json.dumps(noted, ensure_ascii=False)))
         return token
 
     def restore(self, token: str, dest: Path) -> None:
@@ -512,7 +512,7 @@ class Op:
             raise FilesError("The folder it was in is no longer there.", 409)
         self._rename(src, dest)
         _rekey(self.conn, self.rel(src), rel)
-        court.put_back(self.conn, json.loads(row["filings"] or "[]"), parts[:3])
+        court.put_back(self.conn, json.loads(row["court"] or "{}"), parts[:3])
         linked = []                 # hearings can point to each other, so links go in last
         for snap in json.loads(row["hearings"] or "[]"):
             event = snap["event"]
@@ -953,7 +953,7 @@ def _copy_aside(root: Path, source: Path) -> Path:
         dirs[:] = [d for d in dirs if not d.startswith(".") and not (Path(folder) / d).is_symlink()]
         for d in dirs:
             (out / (Path(folder) / d).relative_to(source)).mkdir()
-    for item in _tree(source):
+    for item in tree(source):
         shutil.copy2(item, out / item.relative_to(source))
     return out
 
@@ -1127,7 +1127,7 @@ def merge_plan(root: Path, user, rel: str, name: str) -> Dict[str, Any]:
     if target.exists() and not target.is_dir():
         raise FilesError("That is a file, not a folder.")
     rows, taken = [], set()
-    for item in _tree(source):
+    for item in tree(source):
         inner = item.relative_to(source)
         to, act = target / inner, "move"
         if to.is_file() and to.stat().st_size == item.stat().st_size and _digest(to) == _digest(item):
@@ -1297,7 +1297,7 @@ def recent(conn, root: Path, user, limit: int = 100, only: Optional[Path] = None
     base = root.resolve()
     files = []
     for case in [only.resolve()] if only else cases(root):
-        for item in _tree(case):
+        for item in tree(case):
             if item.parent == case and item.name == "Note.json":
                 continue
             with suppress(OSError):
@@ -1403,7 +1403,7 @@ def zip_members(root: Path, rels: Sequence[str]) -> Tuple[str, List[Tuple[Path, 
             top = f"{path.stem} ({n}){path.suffix}" if path.is_file() else f"{path.name} ({n})"
             n += 1
         used.add(top.lower())
-        for item in _tree(path):
+        for item in tree(path):
             inner = item.relative_to(path).as_posix()
             members.append((item, top if inner == "." else f"{top}/{inner}"))
     if not members:

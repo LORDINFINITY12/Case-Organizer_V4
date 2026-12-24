@@ -9,6 +9,7 @@ every query must filter on all three.
 ``related_event_id`` semantics by event type:
   * hearing     — the next hearing this one was adjourned to
   * appearance  — the hearing this appearance records
+  * deadline    — the hearing at which it was ordered, if any
 
 v4.8 timing / recurrence / rollover model:
   * ``all_day`` (default 1) + ``start_time``/``end_time`` (HH:MM) give an event
@@ -71,7 +72,7 @@ _UPDATABLE_FIELDS = {
     "filed_on", "notes", "related_event_id",
     "all_day", "start_time", "end_time",
     "recur_freq", "recur_interval", "recur_until", "continuing",
-    "filing_id", "item_no", "court_room", "bench",
+    "item_no", "court_room", "bench", "order_text", "by_whom",
 }
 
 
@@ -371,10 +372,10 @@ def create_event(
     recur_interval: int = 1,
     recur_until: Optional[str] = None,
     continuing: bool = False,
-    filing_id: Optional[int] = None,
     item_no: Optional[str] = None,
     court_room: Optional[str] = None,
     bench: Optional[str] = None,
+    by_whom: Optional[str] = None,
     assignee_ids: Iterable[int] = (),
     participants: Iterable[Dict[str, Any]] = (),
 ) -> int:
@@ -396,7 +397,7 @@ def create_event(
             title, purpose, status, outcome, filed_on, related_event_id,
             notes, created_by, all_day, start_time, end_time,
             recur_freq, recur_interval, recur_until, continuing,
-            filing_id, item_no, court_room, bench
+            item_no, court_room, bench, by_whom
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
@@ -404,7 +405,7 @@ def create_event(
             title, purpose, status, outcome, filed_on, related_event_id,
             notes, created_by, 1 if all_day else 0, start_time, end_time,
             recur_freq, int(recur_interval or 1), recur_until, 1 if continuing else 0,
-            filing_id, item_no, court_room, bench,
+            item_no, court_room, bench, by_whom,
         ),
     )
     event_id = int(cur.lastrowid)
@@ -499,9 +500,6 @@ def restore_event(conn: sqlite3.Connection, snap: Mapping[str, Any]) -> Optional
 
     # The snapshot has been to the browser and back: only real columns count.
     ev = {k: v for k, v in ev.items() if k in _columns(conn, "case_events")}
-    if ev.get("filing_id") and not conn.execute(
-            "SELECT 1 FROM case_filings WHERE id = ?", (ev["filing_id"],)).fetchone():
-        ev["filing_id"] = None
     cols = list(ev)
     conn.execute(
         f"INSERT INTO case_events ({', '.join(cols)}) "
@@ -763,7 +761,6 @@ def record_appearance(
     next_purpose: Optional[str] = None,
     assignee_ids: Iterable[int] = (),
     created_by: Optional[int] = None,
-    filing_id: Optional[int] = None,
 ) -> Dict[str, Optional[int]]:
     """The post-court composite: who appeared + outcome + the next date.
 
@@ -787,7 +784,6 @@ def record_appearance(
         status="done",
         created_by=created_by,
         participants=participants,
-        filing_id=filing_id,
     )
 
     next_hearing_id: Optional[int] = None
@@ -803,7 +799,6 @@ def record_appearance(
             purpose=next_purpose,
             created_by=created_by,
             assignee_ids=assignee_ids,
-            filing_id=filing_id,
         )
 
     if hearing_event_id is not None:
@@ -824,6 +819,45 @@ def record_appearance(
         )
 
     return {"appearance_id": appearance_id, "next_hearing_id": next_hearing_id}
+
+
+def after_hearing(
+    conn: sqlite3.Connection, hearing: Mapping[str, Any], *,
+    outcome: str = "", order_text: str = "",
+    steps: Iterable[Mapping[str, str]] = (),
+    next_date: Optional[str] = None, next_purpose: Optional[str] = None,
+    created_by: Optional[int] = None,
+) -> Optional[int]:
+    """What happened at a hearing: the order, what has to be done by whom, and
+    the next date.  Returns the id of the next hearing.
+
+    It can be filled in again later: a next date that is already in the
+    calendar is moved or used, not entered twice.
+    """
+    case = (hearing["case_year"], hearing["case_month"], hearing["case_name"])
+    at = dict(zip(("case_year", "case_month", "case_name"), case))
+    follow = conn.execute("SELECT * FROM case_events WHERE id = ? AND event_type = 'hearing' AND status = 'pending'",
+                          (hearing["related_event_id"],)).fetchone()
+    next_id = follow["id"] if follow else None
+    if next_date:
+        if follow is None:
+            there = conn.execute(
+                "SELECT id FROM case_events WHERE event_type = 'hearing' AND status = 'pending' AND event_date = ?"
+                " AND case_year = ? AND case_month = ? AND case_name = ?", (next_date, *case)).fetchone()
+            next_id = there["id"] if there else create_event(
+                conn, event_type="hearing", event_date=next_date, title="Hearing", created_by=created_by,
+                assignee_ids=[a["user_id"] for a in _assignees_for(conn, hearing["id"])], **at)
+        changes = {"event_date": next_date}
+        if next_purpose:
+            changes["purpose"] = next_purpose
+        update_event(conn, next_id, changes)
+    for step in steps:
+        create_event(conn, event_type="deadline", event_date=step["due"], title=step["what"],
+                     by_whom=step.get("who") or None, related_event_id=hearing["id"], created_by=created_by, **at)
+    update_event(conn, hearing["id"], {
+        "outcome": outcome or None, "order_text": order_text or None,
+        "status": "adjourned" if next_id else "done", "related_event_id": next_id})
+    return next_id
 
 
 # ---------------------------------------------------------------------------

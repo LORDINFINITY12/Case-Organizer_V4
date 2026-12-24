@@ -75,6 +75,7 @@ from services import court
 from services import files as case_files
 from services.files import FilesError, STANDARD_SUBDIRS
 from services import invoices as inv
+from services import reports
 from services import reminders as rem
 from services.digest import send_daily_digest
 from services.rate_limit import is_rate_limited, record_success
@@ -2039,51 +2040,57 @@ def api_cases():
     return jsonify({"cases": cases})
 
 
-def _cases_by_number(text: str) -> Dict[tuple, str]:
-    """{(year, month, case): the number that matched} for a diary, case or CNR number."""
-    return {(f["case_year"], f["case_month"], f["case_name"]): f[f["matched"]]
-            for f in reversed(court.find(get_app_db(), text))}
+def _find_cases(text: str, folders: Iterable[Path], *, in_files: bool = False) -> List[Dict[str, str]]:
+    """The cases among *folders* that hold every word of *text*, in any order.
+
+    Looked for in the case's name, then in what is noted about it (numbers,
+    court, judges, parties, applications), then in the names of its files.  The
+    closest come first; "found" says what matched when it was not the name.
+    """
+    conn = get_app_db()
+    whole = text.casefold()
+    words = whole.split()
+    by_number = court.find(conn, text) if words else {}
+    noted = court.words(conn) if words else {}
+    hits = []
+    for folder in folders:
+        parts = folder.parts[-3:]
+        name, boxes = folder.name.casefold(), noted.get(parts, [])
+        more = " ".join(boxes).casefold()
+        found = by_number.get(parts, "")
+        if found:
+            rank = 0
+        elif whole in name:
+            rank = 1
+        elif all(w in name for w in words):
+            rank = 2
+        elif all(w in name or w in more for w in words):
+            left = [w for w in words if w not in name]
+            rank, found = 3, short_excerpt(max(boxes, key=lambda b: sum(w in b.casefold() for w in left)), 60)
+        elif in_files and len(whole) >= 3:
+            left = [w for w in words if w not in name and w not in more]
+            file = next((f.name for f in case_files.tree(folder) if all(w in f.name.casefold() for w in left)), None)
+            if file is None:
+                continue
+            rank, found = 4, file
+        else:
+            continue
+        hits.append((rank, folder, found))
+    hits.sort(key=lambda h: h[0])           # keeps the order of *folders* within each rank
+    return [{"case": folder.name, "year": folder.parts[-3], "month": folder.parts[-2],
+             "rel": "/".join(folder.parts[-3:]), "path": str(folder), "found": found}
+            for _, folder, found in hits]
 
 
 @app.get("/api/cases/search")
 @require_login_api
 def api_case_search():
-    query = (request.args.get("q") or "").strip()
-    matches: list[dict[str, str]] = []
-    if not query:
-        return jsonify({"cases": matches})
-
-    lowered = query.lower()
-    by_number = _cases_by_number(query)
-    if FS_ROOT.exists():
-        for year_dir in FS_ROOT.iterdir():
-            if not year_dir.is_dir():
-                continue
-            year = year_dir.name
-            if not re.fullmatch(r"\d{4}", year):
-                continue
-            for month_dir in year_dir.iterdir():
-                if not month_dir.is_dir():
-                    continue
-                month = month_dir.name
-                for case_dir in month_dir.iterdir():
-                    if not case_dir.is_dir():
-                        continue
-                    case_name = case_dir.name
-                    number = by_number.get((year, month, case_name))
-                    if number or lowered in case_name.lower():
-                        matches.append({
-                            "year": year,
-                            "month": month,
-                            "case": case_name,
-                            "number": number or "",
-                        })
-                        if len(matches) >= 100:
-                            return jsonify({"cases": matches})
-    return jsonify({"cases": matches})
+    query = normalize_ws(request.args.get("q", ""))
+    if not query or not FS_ROOT.exists():
+        return jsonify({"ok": True, "cases": []})
+    return jsonify({"ok": True, "cases": _find_cases(query, case_files.cases(FS_ROOT))[:100]})
 
 
-# ---- Create Case --------------------------------------------------------
 @app.post("/create-case")
 @require_login
 def create_case():
@@ -2698,38 +2705,11 @@ def search():
         return jsonify({"results": results})
 
     # FALLBACK: no subcategory -> return matching case FOLDERS (not individual files)
-    cases_seen: set[str] = set()
-    by_number = _cases_by_number(q) if q else {}
-    case_results: list[dict[str, str]] = []
-    for mdir in month_dirs():
-        for case_dir_path in sorted(mdir.iterdir(), key=lambda p: p.name.lower()):
-            if not case_dir_path.is_dir():
-                continue
-            case_name = case_dir_path.name
-            if party and party.lower() not in case_name.lower():
-                continue
-            rel = case_dir_path.relative_to(FS_ROOT)
-            number = by_number.get(rel.parts)
-            if q and not number and q.lower() not in case_name.lower():
-                continue
-            key = str(rel)
-            if key in cases_seen:
-                continue
-            cases_seen.add(key)
-            parts = rel.parts
-            case_results.append({
-                "case": case_name,
-                "year": parts[0] if len(parts) > 0 else "",
-                "month": parts[1] if len(parts) > 1 else "",
-                "rel": key,
-                "path": str(case_dir_path),
-                "number": number or "",
-            })
-            if len(case_results) >= 200:
-                break
-        if len(case_results) >= 200:
-            break
-    return jsonify({"mode": "cases", "results": case_results})
+    folders = [
+        case for mdir in month_dirs() for case in sorted(mdir.iterdir(), key=lambda p: p.name.lower())
+        if case.is_dir() and not case.name.startswith(".") and party.casefold() in case.name.casefold()
+    ]
+    return jsonify({"mode": "cases", "results": _find_cases(q, folders, in_files=True)[:200]})
 
 
 # ---- delete-file --------------------------------
@@ -3125,16 +3105,6 @@ def _event_payload_error(data: dict, *, creating: bool) -> Optional[str]:
     return None
 
 
-def _hearing_details(conn, data: dict, case: tuple, *, creating: bool) -> dict:
-    """Which filing a hearing is in, its item number, court room and bench."""
-    out = court.tidy_hearing(data)
-    if "filing_id" in data:
-        out["filing_id"] = court.check_filing(conn, data["filing_id"], case)
-    elif creating and data.get("event_type") == "hearing":
-        out["filing_id"] = court.only_filing(conn, case)
-    return out
-
-
 @app.post("/api/calendar/events")
 @require_login_api
 def api_calendar_create_event():
@@ -3183,7 +3153,8 @@ def api_calendar_create_event():
             continuing=_as_bool(data.get("continuing"), False),
             assignee_ids=assignee_ids,
             participants=participants,
-            **_hearing_details(conn, data, (year, month, case_name), creating=True),
+            by_whom=court.tidy(data.get("by_whom")) or None,
+            **court.tidy_hearing(data),
         )
         if reminders:
             rem.replace_reminders(conn, event_id, reminders, created_by=g.current_user["id"])
@@ -3202,13 +3173,11 @@ def api_calendar_update_event(event_id: int):
         return jsonify({"ok": False, "msg": err}), 400
 
     conn = get_app_db()
-    before = cal.get_event(conn, event_id)
-    if before is None:
+    if cal.get_event(conn, event_id) is None:
         return jsonify({"ok": False, "msg": "Event not found"}), 404
 
     try:
-        case = (before["case_year"], before["case_month"], before["case_name"])
-        data.update(_hearing_details(conn, data, case, creating=False))
+        data.update(court.tidy_hearing(data))
         cal.update_event(conn, event_id, data)
 
         # Adjourning: record what it was adjourned TO. The schema already
@@ -3230,7 +3199,6 @@ def api_calendar_update_event(event_id: int):
                 title=existing.get("title") or "",
                 purpose=existing.get("purpose"),
                 assignee_ids=[a["user_id"] for a in (existing.get("assignees") or [])],
-                filing_id=existing.get("filing_id"),
             )
             cal.update_event(conn, event_id, {"related_event_id": follow_up})
         if "assignee_ids" in data:
@@ -3407,10 +3375,6 @@ def api_calendar_record_appearance():
         hearing = cal.get_event(conn, int(hearing_event_id))
         if hearing is None or hearing["event_type"] != "hearing":
             return jsonify({"ok": False, "msg": "Hearing event not found"}), 404
-        same_case = (hearing["case_year"], hearing["case_month"], hearing["case_name"]) == (year, month, case_name)
-        filing_id = hearing["filing_id"] if same_case else None
-    else:
-        filing_id = court.only_filing(conn, (year, month, case_name))
 
     result = cal.record_appearance(
         conn,
@@ -3426,7 +3390,6 @@ def api_calendar_record_appearance():
         next_purpose=normalize_ws(data.get("next_purpose") or "") or None,
         assignee_ids=assignee_ids,
         created_by=g.current_user["id"],
-        filing_id=filing_id,
     )
     conn.commit()
     return jsonify({"ok": True, **result})
@@ -3463,34 +3426,213 @@ def case_page():
     return render_template("case.html", case=case)
 
 
+def _case_api(view):
+    """Answers for the case page: what the person can put right comes back as 400."""
+    @wraps(view)
+    @require_login_api
+    def wrapped(*args, **kw):
+        try:
+            return jsonify({"ok": True, **view(get_app_db(), *args, **kw)})
+        except (court.CourtError, FilesError) as exc:
+            get_app_db().rollback()
+            missing = "not found" in str(exc) or "no longer there" in str(exc)
+            return jsonify({"ok": False, "msg": str(exc)}), 404 if missing else 400
+    return wrapped
+
+
+def _case_body() -> Dict[str, Any]:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise court.CourtError("Nothing was sent.")
+    return data
+
+
+def _case_kind(kind: str) -> str:
+    if kind not in court.KINDS or kind == "reports":
+        abort(404)
+    return kind
+
+
+def _case_court(note: Dict[str, Any]) -> str:
+    """The court chosen when the case was created."""
+    for key in ("Current Court/Forum", "Court of Origin"):
+        name = note[key].get("Court/Forum") if isinstance(note.get(key), dict) else ""
+        if name:
+            return str(name)
+    return ""
+
+
 @app.get("/api/case")
-@require_login_api
-def api_case():
+@_case_api
+def api_case(conn):
+    case = _case_from(request.args)
+    folder = FS_ROOT.joinpath(*case)
+    note = _case_note(folder)
+    today = date.today().isoformat()
+    events = cal.case_timeline(conn, *case)
+    upcoming = court.next_hearings(conn, today, case)
+    own = court.details(conn, case)
+    names = {p.name: p for p in case_files.tree(folder)}
+    hearings = [e for e in events if e["event_type"] == "hearing"][::-1]
+    for h in hearings:
+        order = names.get(_order_name(h["event_date"], case[2]))
+        h["order_rel"] = order.relative_to(FS_ROOT.resolve()).as_posix() if order else ""
+    chain = court.chain(conn, case)
+    for link in chain:
+        there = (link["link_year"], link["link_month"], link["link_name"])
+        link["ours"] = all(there) and FS_ROOT.joinpath(*there).is_dir()
+    brief = folder / CASE_BRIEF_NAME
+    return {
+        "year": case[0], "month": case[1], "case": case[2], "rel": "/".join(case), "today": today,
+        "category": note.get("Case Category") or "", "our_party": note.get("Our Party") or "",
+        "note": str(note.get("Additional Notes") or ""),
+        "court": {**(own or dict.fromkeys(court.COURT_FIELDS, "")), "court": (own or {}).get("court") or _case_court(note),
+                  "judges": court.judges((own or {}).get("bench"))},
+        "parties": court.rows(conn, "parties", case),
+        "applications": court.rows(conn, "applications", case),
+        "links": chain,
+        "steps": court.steps(conn, case),
+        "hearings": hearings,
+        "next_hearing": upcoming[0] if upcoming else None,
+        "files": case_files.recent(conn, FS_ROOT, g.current_user, limit=4, only=folder),
+        "brief": int(brief.stat().st_mtime) if brief.is_file() else None,
+        "reports": reports.listing(conn, FS_ROOT, case),
+    }
+
+
+@app.post("/api/case/<kind>")
+@_case_api
+def api_case_save(conn, kind: str):
+    """Add or change what is noted: court, parties, applications or links.
+    With an "id" only the boxes that are sent are changed."""
+    kind, data = _case_kind(kind), _case_body()
+    case = _case_from(data)
+    if kind == "links" and any(data.get(k) for k in ("link_year", "link_month", "link_name")):
+        other = _case_from({"year": data.get("link_year"), "month": data.get("link_month"), "case": data.get("link_name")})
+        if other == case:
+            raise court.CourtError("A case cannot come before itself.")
+    row_id = data.get("id") if isinstance(data.get("id"), int) else None
+    row = court.save(conn, kind, case, data, row_id)
+    conn.commit()
+    return {"row": row}
+
+
+@app.route("/api/case/<kind>/<int:row_id>", methods=["DELETE"])
+@_case_api
+def api_case_remove(conn, kind: str, row_id: int):
+    row = court.remove(conn, _case_kind(kind), row_id)
+    if row is None:
+        raise court.CourtError("That is no longer there.")
+    conn.commit()
+    return {"undo": row}
+
+
+@app.post("/api/case/<kind>/restore")
+@_case_api
+def api_case_restore(conn, kind: str):
+    """Undo a deletion, from what it returned."""
+    court.restore(conn, _case_kind(kind), _case_body().get("undo"))
+    conn.commit()
+    return {}
+
+
+@app.post("/api/case/hearing/<int:event_id>/after")
+@_case_api
+def api_after_hearing(conn, event_id: int):
+    """What happened at a hearing, what has to be done now, and the next date."""
+    data, hearing = _case_body(), cal.get_event(conn, event_id)
+    if hearing is None or hearing["event_type"] != "hearing":
+        raise court.CourtError("That hearing is no longer there.")
+    next_date = str(data.get("next_date") or "")
+    if next_date and not _valid_iso_date(next_date):
+        raise court.CourtError("The next date is not a real date.")
+    if next_date and next_date <= hearing["event_date"]:
+        raise court.CourtError("The next date must be after this hearing.")
+    order = str(data.get("order_text") or "").replace("\r", "").strip()
+    if len(order) > 20000:
+        raise court.CourtError("The order is too long. Attach it, and paste only the directions.")
+    steps = []
+    for step in data.get("steps") or []:
+        if not isinstance(step, dict):
+            raise court.CourtError("Nothing was sent.")
+        what, who, due = (court.tidy(step.get(k)) for k in ("what", "who", "due"))
+        if not what:
+            continue
+        due = due or next_date
+        if not _valid_iso_date(due):
+            raise court.CourtError(f"Enter a date for “{what}”, or a next date.")
+        steps.append({"what": what, "who": who, "due": due})
+    next_id = cal.after_hearing(
+        conn, hearing, outcome=court.tidy(data.get("outcome"), 1000), order_text=order, steps=steps,
+        next_date=next_date or None, next_purpose=court.tidy(data.get("next_purpose")) or None,
+        created_by=g.current_user["id"])
+    rem.recompute_event_reminders(conn, event_id)
+    if next_id:
+        rem.recompute_event_reminders(conn, next_id)
+    conn.commit()
+    return {"next_hearing_id": next_id}
+
+
+def _order_name(day: str, case_name: str) -> str:
+    return f"Order dated {reports.dmy(day)} - {case_name[:150].rstrip()}.pdf"
+
+
+@app.post("/api/case/hearing/<int:event_id>/order")
+@_case_api
+def api_hearing_order(conn, event_id: int):
+    """Keep the PDF of an order in the case, and read its words."""
+    hearing, upload = cal.get_event(conn, event_id), request.files.get("file")
+    if hearing is None or hearing["event_type"] != "hearing":
+        raise court.CourtError("That hearing is no longer there.")
+    if upload is None or not (upload.filename or "").lower().endswith(".pdf"):
+        raise court.CourtError("Choose the PDF of the order.")
+    case = _case_from({"year": hearing["case_year"], "month": hearing["case_month"], "case": hearing["case_name"]})
+    folder = FS_ROOT.resolve().joinpath(*case)
+    kept = [p for p in folder.rglob("Judgments & Orders") if p.is_dir()]
+    name = _order_name(hearing["event_date"], case[2])
+    target = (kept[0] if len(kept) == 1 else folder / "Judgments & Orders") / name
+    done = case_files.receive(conn, FS_ROOT, g.current_user, upload.save, target, choice="version")
+    text = extract_text_for_index(FS_ROOT / done["rel"])
+    text = re.sub(r"[ \t\xa0]+", " ", text.replace("\f", "\n"))
+    return {"rel": done["rel"], "text": re.sub(r" ?\n(?: ?\n)+", "\n\n", text).strip()[:20000]}
+
+
+# ---- Office report --------------------------------------------------------
+
+@app.get("/report")
+@require_login
+def report_page():
     try:
         case = _case_from(request.args)
-    except court.CourtError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 404 if "not found" in str(exc) else 400
-    conn, folder = get_app_db(), FS_ROOT.joinpath(*case)
-    note = _case_note(folder)
+    except court.CourtError:
+        flash("That case is no longer there. It may have been renamed or deleted.", "error")
+        return redirect(url_for("home"))
+    return render_template("report.html", case=case)
 
-    def forum(key: str) -> str:
-        return str(note[key].get("Court/Forum") or "") if isinstance(note.get(key), dict) else ""
 
-    events = cal.case_timeline(conn, *case)
-    upcoming = court.next_hearings(conn, date.today().isoformat(), case)
-    files = case_files.recent(conn, FS_ROOT, g.current_user, limit=6, only=folder)
-    return jsonify({
-        "ok": True,
-        "year": case[0], "month": case[1], "case": case[2], "rel": "/".join(case),
-        "category": note.get("Case Category") or "",
-        "our_party": note.get("Our Party") or "",
-        "court": forum("Current Court/Forum") or forum("Court of Origin"),
-        "filings": court.filings(conn, case),
-        "hearings": [e for e in events if e["event_type"] == "hearing"][::-1],
-        "other_events": [e for e in events if e["event_type"] != "hearing"][::-1],
-        "next_hearing": upcoming[0] if upcoming else None,
-        "files": files,
-    })
+@app.get("/api/report")
+@_case_api
+def api_report(conn):
+    """The report as the case stands now, or with *id* one made before."""
+    case = _case_from(request.args)
+    row = request.args.get("id", type=int) and court.get(conn, "reports", request.args.get("id", type=int))
+    if row and (row["case_year"], row["case_month"], row["case_name"]) == case:
+        data = json.loads(row["data"])
+    else:
+        data = reports.draft(conn, case, court_name=_case_court(_case_note(FS_ROOT.joinpath(*case))))
+    return {"report": data, "fields": reports.fields(), "earlier": reports.earlier(conn, case)}
+
+
+@app.post("/api/report")
+@_case_api
+def api_report_save(conn):
+    """Make the PDF.  "report" may hold any of the fields; the case fills in the rest."""
+    data = _case_body()
+    case, given = _case_from(data), data.get("report") or {}
+    if not isinstance(given, dict):
+        raise court.CourtError("Nothing was sent.")
+    return reports.save(conn, FS_ROOT, g.current_user, case, given, font=_register_times_new_roman(),
+                        court_name=_case_court(_case_note(FS_ROOT.joinpath(*case))))
 
 
 @app.get("/api/hearings/next")
@@ -3503,54 +3645,6 @@ def api_next_hearings():
         if FS_ROOT.joinpath(h["case_year"], h["case_month"], h["case_name"]).is_dir():
             found.append(h)
     return jsonify({"ok": True, "hearings": found[:limit], "total": len(found)})
-
-
-@app.post("/api/case/filings")
-@require_login_api
-def api_add_filing():
-    data, conn = request.get_json(silent=True) or {}, get_app_db()
-    try:
-        filing_id = court.add(conn, _case_from(data), data, g.current_user["id"])
-    except court.CourtError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    conn.commit()
-    return jsonify({"ok": True, "filing": court.get(conn, filing_id)})
-
-
-@app.route("/api/case/filings/<int:filing_id>", methods=["PUT"])
-@require_login_api
-def api_update_filing(filing_id: int):
-    conn = get_app_db()
-    try:
-        court.update(conn, filing_id, request.get_json(silent=True) or {})
-    except court.CourtError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    conn.commit()
-    return jsonify({"ok": True, "filing": court.get(conn, filing_id)})
-
-
-@app.route("/api/case/filings/<int:filing_id>", methods=["DELETE"])
-@require_login_api
-def api_delete_filing(filing_id: int):
-    conn = get_app_db()
-    undo = court.remove(conn, filing_id)
-    if undo is None:
-        return jsonify({"ok": False, "msg": "That filing is no longer there."}), 404
-    conn.commit()
-    return jsonify({"ok": True, "undo": undo})
-
-
-@app.post("/api/case/filings/restore")
-@require_login_api
-def api_restore_filing():
-    """Undo a deletion, from what it returned."""
-    undo, conn = (request.get_json(silent=True) or {}).get("undo"), get_app_db()
-    try:
-        filing_id = court.restore(conn, undo)
-    except court.CourtError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    conn.commit()
-    return jsonify({"ok": True, "filing": court.get(conn, filing_id)})
 
 
 @app.post("/api/calendar/send-test-digest")

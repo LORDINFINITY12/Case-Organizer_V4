@@ -118,7 +118,7 @@ def _detail(ev: Dict[str, Any]) -> str:
         ev.get("item_no") and f"Item {ev['item_no']}",
         filing.get("case_no") or (diary and f"Diary {diary}"),
         filing.get("court"),
-        ev.get("court_room") and f"Room {ev['court_room']}",
+        ev.get("court_room") and f"Court {ev['court_room']}",
     ]
     return ", ".join(p for p in parts if p)
 

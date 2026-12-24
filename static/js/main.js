@@ -2673,7 +2673,7 @@ function renderCaseResults(list, query) {
 
     const sub = document.createElement('div');
     sub.className = 'case-meta';
-    sub.textContent = [`${rec.month} ${rec.year}`, rec.number].filter(Boolean).join('  ·  ');
+    sub.textContent = [`${rec.month} ${rec.year}`, rec.found].filter(Boolean).join(', ');
 
     const info = document.createElement('div');
     info.style.cssText = 'flex:1;min-width:0;';

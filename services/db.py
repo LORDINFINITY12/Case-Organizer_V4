@@ -972,37 +972,28 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_to_v14(conn: sqlite3.Connection) -> None:
-    """Court details (see services/court.py): filings, and which one a hearing is in."""
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS case_filings (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            case_year   TEXT NOT NULL,
-            case_month  TEXT NOT NULL,
-            case_name   TEXT NOT NULL,
-            title       TEXT NOT NULL DEFAULT '',
-            court       TEXT NOT NULL DEFAULT '',
-            diary_no    TEXT NOT NULL DEFAULT '',
-            case_no     TEXT NOT NULL DEFAULT '',
-            cnr         TEXT NOT NULL DEFAULT '',
-            bench       TEXT NOT NULL DEFAULT '',
-            created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
-            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE INDEX IF NOT EXISTS idx_case_filings_case ON case_filings(case_year, case_month, case_name);
-        """
-    )
-    for table, column, kind in (
-        ("case_events", "filing_id", "INTEGER REFERENCES case_filings(id) ON DELETE SET NULL"),
+    """What is known about a case in court (see services/court.py)."""
+    from services.court import KINDS
+
+    for kind in KINDS.values():
+        columns = "".join(f"{name} TEXT NOT NULL DEFAULT '', " for name in kind.fields)
+        conn.execute(
+            f"CREATE TABLE IF NOT EXISTS {kind.table} (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " case_year TEXT NOT NULL, case_month TEXT NOT NULL, case_name TEXT NOT NULL, "
+            f"{columns}updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+        )
+        conn.execute(f"CREATE {'UNIQUE ' if kind.table == 'case_court' else ''}INDEX IF NOT EXISTS"
+                     f" idx_{kind.table}_case ON {kind.table}(case_year, case_month, case_name)")
+    for table, column, sort in (
         ("case_events", "item_no", "TEXT"),
         ("case_events", "court_room", "TEXT"),
         ("case_events", "bench", "TEXT"),
-        ("bin_items", "filings", "TEXT NOT NULL DEFAULT '[]'"),
+        ("case_events", "order_text", "TEXT"),      # what the court said, word for word
+        ("case_events", "by_whom", "TEXT"),         # who has to do it, for a deadline
+        ("bin_items", "court", "TEXT NOT NULL DEFAULT '{}'"),
     ):
         if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_filing ON case_events(filing_id)")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sort}")
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '14') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"

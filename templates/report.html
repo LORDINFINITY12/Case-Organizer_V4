@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark">
+  <script nonce="{{ csp_nonce }}">
+      (function () {
+          try {
+              const KEY = 'caseOrg.theme';
+              const saved = localStorage.getItem(KEY);
+              const wantsDark = saved ? (saved === 'dark')
+                  : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+              const defaultDark = true;
+              const useDark = saved ? (saved === 'dark') : defaultDark || wantsDark;
+              if (useDark) document.documentElement.setAttribute('data-theme', 'dark');
+          } catch (e) {}
+      })();
+  </script>
+  <title>Office Report, {{ case[2] }} – Case Organizer</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <link rel="stylesheet" href="{{ static_url('css/style.css') }}" />
+  <link rel="stylesheet" href="{{ static_url('css/invoice.css') }}" />
+  <link rel="stylesheet" href="{{ static_url('css/report.css') }}" />
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/Case_Organizer_logo.png') }}" />
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {% include '_pwa_head.html' %}
+</head>
+<body data-role="{{ current_user.role if current_user else '' }}">
+  <div class="app-shell">
+    <header class="topbar">
+      <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
+      <div class="spacer"></div>
+      {% if current_user %}
+        <div class="user" data-user-menu>
+          <span class="user-menu-toggle"
+                role="button"
+                tabindex="0"
+                data-user-menu-toggle
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Toggle account menu"
+                title="Account menu">
+            <span class="user-email-display">{{ current_user.email }}</span>
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </span>
+          <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
+            {% include "_user_menu.html" %}
+          </div>
+        </div>
+      {% endif %}
+      <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+        <i class="fa-solid fa-moon"></i>
+      </button>
+      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout" title="Logout">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </form>
+    </header>
+
+    <main class="home enter-animate">
+      {% include "_flash.html" %}
+
+      <section class="invoice-page" id="report-page" aria-label="Office report"
+               data-year="{{ case[0] }}" data-month="{{ case[1] }}" data-case="{{ case[2] }}">
+        <h1>Office Report</h1>
+
+        <div class="invoice-actions">
+          <button id="report-save" class="btn-primary" type="button" disabled>
+            <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i> Download &amp; Save Report
+          </button>
+          <a class="btn-ghost" href="{{ url_for('case_page', year=case[0], month=case[1], case=case[2]) }}">Back to Case</a>
+        </div>
+        <p id="report-said" role="status" hidden></p>
+
+        <!-- Click any text and type. It is laid out like the printed one;
+             whatever is left empty is not printed. -->
+        <div class="invoice-box report-sheet" id="report-sheet"></div>
+      </section>
+    </main>
+  </div>
+
+  {% include "_doc_viewer.html" %}
+
+  <script src="{{ static_url('js/main.js') }}"></script>
+  <script src="{{ static_url('js/court.js') }}"></script>
+  <script src="{{ static_url('js/report.js') }}"></script>
+</body>
+</html>
