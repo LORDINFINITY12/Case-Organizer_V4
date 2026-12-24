@@ -1,484 +1,450 @@
-function _csrfToken() {
-  const m = document.querySelector('meta[name="csrf-token"]');
-  return m ? m.content : '';
-}
+/* ── Invoices page ─────────────────────────────────────────────────
+ *
+ * Two cards, as on Interns: New Invoice and Manage Invoices, each rendering
+ * into #form-host.  Editing an invoice uses the same form as a new one.
+ *
+ * Loaded after main.js, which supplies el, escapeHtml, setActive,
+ * convertAllSelectsToLLD, initIndianDateField, todayIso, openDocViewer and
+ * _csrfToken.
+ */
+(function () {
+  const host = document.getElementById('form-host');
+  const newCard = document.getElementById('card-invoice-new');
+  const manageCard = document.getElementById('card-invoice-manage');
+  if (!host || !newCard || !manageCard) return;
 
-document.addEventListener('DOMContentLoaded', () => {
-  const invoiceBox = document.querySelector('.invoice-box');
-  if (!invoiceBox) return;
-
-  const downloadBtn = document.getElementById('invoice-download');
-  const addItemBtn = document.getElementById('add-invoice-item');
-  const itemsBody = document.getElementById('invoice-items');
-  const totalDisplay = document.getElementById('invoice-total');
-  const invoiceNumberField = invoiceBox.querySelector('[data-invoice-number]');
-  const invoiceDateField = invoiceBox.querySelector('[data-invoice-date]');
-  const contextEl = document.getElementById('invoice-context');
-  const caseContext = {
-    year: contextEl ? (contextEl.dataset.caseYear || '').trim() : '',
-    month: contextEl ? (contextEl.dataset.caseMonth || '').trim() : '',
-    caseName: contextEl ? (contextEl.dataset.caseName || '').trim() : '',
+  const PERSON = {
+    signatory: [['name', 'Name'], ['designation', 'Designation'], ['firm', 'Firm'], ['email', 'Email']],
+    client: [['name', 'Client Name'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email']],
   };
 
-  // ── Letterhead picker ────────────────────────────────────────
-  let _selectedLetterheadId = null;
-  const _lhThumbs = document.getElementById('letterhead-thumbs');
-
-  function _escHtml(s) {
-    return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  async function getJSON(url) {
+    const data = await fetch(url).then((r) => r.json());
+    if (data.ok === false) throw new Error(data.msg || 'Could not load.');
+    return data;
   }
 
-  function _selectLetterhead(card, id) {
-    _selectedLetterheadId = id;
-    if (_lhThumbs) _lhThumbs.querySelectorAll('.letterhead-thumb').forEach(el => el.classList.remove('selected'));
-    card.classList.add('selected');
+  // ---- amounts: whole paise, so sums never drift --------------------------
+  function toPaise(text) {
+    const clean = String(text || '').replace(/[,\s]/g, '');
+    return /^\d*\.?\d*$/.test(clean) && /\d/.test(clean) ? Math.round(parseFloat(clean) * 100) : 0;
+  }
+  function currencyCode(text) {
+    const m = /\(([A-Za-z]{3})\)/.exec(text) || /^\s*([A-Za-z]{3})\s*$/.exec(text);
+    return m ? m[1].toUpperCase() : text.trim();
+  }
+  function money(paise, code) {
+    return (paise / 100).toLocaleString(code === 'INR' ? 'en-IN' : 'en-US',
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  async function _loadLetterheads() {
-    if (!_lhThumbs) return;
+  function field(label, inner, cls = '') {
+    return `<label class="ln-field ${cls}"><span>${escapeHtml(label)}</span>${inner}</label>`;
+  }
+  const dmyToIso = (text) => {
+    const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(text || '');
+    return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
+  };
+
+  // ---- the form: new, or an existing invoice ------------------------------
+  async function invoiceForm(existing) {
+    host.innerHTML = '';
+    let known;
     try {
-      const resp = await fetch('/api/letterheads', { headers: { 'X-CSRF-Token': _csrfToken() } });
-      const data = await resp.json();
-      if (!data.ok) return;
-
-      _lhThumbs.innerHTML = '';
-      const noneCard = document.createElement('div');
-      noneCard.className = 'letterhead-thumb selected';
-      noneCard.innerHTML = '<span class="letterhead-thumb-label">None</span>';
-      noneCard.addEventListener('click', () => _selectLetterhead(noneCard, null));
-      _lhThumbs.appendChild(noneCard);
-
-      for (const lh of data.letterheads) {
-        const card = document.createElement('div');
-        card.className = 'letterhead-thumb';
-        const fallbackIcon = lh.kind === 'pdf' ? 'fa-file-pdf' : 'fa-image';
-        const thumbUrl = lh.thumbnail_url || lh.image_url;
-        const preview = `<div class="letterhead-thumb-preview">`
-          + `<img src="${_escHtml(thumbUrl)}" alt="${_escHtml(lh.label)}" loading="lazy" `
-          + `onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" />`
-          + `<span class="letterhead-thumb-fallback" style="display:none;"><i class="fa-solid ${fallbackIcon}"></i></span>`
-          + `</div>`;
-        card.innerHTML = `${preview}
-          <span class="letterhead-thumb-label">${_escHtml(lh.label)}</span>`;
-        card.addEventListener('click', () => _selectLetterhead(card, lh.id));
-        _lhThumbs.appendChild(card);
-      }
-    } catch (e) { /* ignore */ }
-  }
-  _loadLetterheads();
-
-  function textContent(node) {
-    return (node?.textContent || '').replace(/\s+/g, ' ').trim();
-  }
-
-  function extractLines(node, { ignoreHeadings = [] } = {}) {
-    if (!node) return [];
-    const headings = ignoreHeadings.map(h => h.toLowerCase());
-    return node.innerText
-      .split(/\r?\n/)
-      .map(line => line.replace(/\s+/g, ' ').trim())
-      .filter(line => {
-        if (!line) return false;
-        const lower = line.toLowerCase();
-        return !headings.some(heading => lower === heading || lower.startsWith(`${heading}:`));
-      });
-  }
-
-  function sanitizeForFilename(value) {
-    return (value || '')
-      .trim()
-      .toLowerCase()
-      .replace(/\s+/g, '-')
-      .replace(/[^a-z0-9_-]+/g, '');
-  }
-
-  function normaliseAmount(value) {
-    if (typeof value !== 'string') value = String(value ?? '');
-    const cleaned = value.replace(/[^\d.]/g, '');
-    if (!cleaned) return null;
-    const number = parseFloat(cleaned);
-    return Number.isFinite(number) ? number : null;
-  }
-
-  function formatAmountInput(value) {
-    const number = normaliseAmount(value);
-    if (number === null) return '';
-    return number.toFixed(2);
-  }
-
-  function formatDateDDMMYYYY(date) {
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const year = String(date.getFullYear());
-    return `${day}-${month}-${year}`;
-  }
-
-  function normaliseInvoiceDate(value, { fallbackToToday = true } = {}) {
-    const raw = (value || '').trim();
-    if (!raw) {
-      return fallbackToToday ? formatDateDDMMYYYY(new Date()) : '';
-    }
-
-    let day;
-    let month;
-    let year;
-
-    const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (isoMatch) {
-      year = Number(isoMatch[1]);
-      month = Number(isoMatch[2]);
-      day = Number(isoMatch[3]);
-    } else {
-      const ddmmyyyyMatch = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-      if (!ddmmyyyyMatch) {
-        return fallbackToToday ? formatDateDDMMYYYY(new Date()) : raw;
-      }
-      day = Number(ddmmyyyyMatch[1]);
-      month = Number(ddmmyyyyMatch[2]);
-      year = Number(ddmmyyyyMatch[3]);
-    }
-
-    const parsed = new Date(year, month - 1, day);
-    const valid =
-      parsed.getFullYear() === year &&
-      parsed.getMonth() === month - 1 &&
-      parsed.getDate() === day;
-    if (!valid) {
-      return fallbackToToday ? formatDateDDMMYYYY(new Date()) : raw;
-    }
-    return formatDateDDMMYYYY(parsed);
-  }
-
-  function renumberRows() {
-    itemsBody
-      ?.querySelectorAll('tr.item')
-      .forEach((row, index) => {
-        const snCell = row.querySelector('.sn');
-        if (snCell) snCell.textContent = String(index + 1);
-      });
-  }
-
-  function updateTotals() {
-    if (!itemsBody || !totalDisplay) return;
-    let total = 0;
-    itemsBody.querySelectorAll('.amount-field').forEach(field => {
-      const value = normaliseAmount(field.textContent);
-      if (value !== null) total += value;
-    });
-    totalDisplay.textContent = total.toFixed(2);
-  }
-
-  function createItemRow(values = {}) {
-    const row = document.createElement('tr');
-    row.className = 'item';
-
-    const snCell = document.createElement('td');
-    snCell.className = 'sn';
-    row.appendChild(snCell);
-
-    const itemCell = document.createElement('td');
-    const itemField = document.createElement('span');
-    itemField.className = 'invoice-field item-field';
-    itemField.contentEditable = 'true';
-    itemField.dataset.placeholder = 'Service or item';
-    itemField.textContent = values.item || '';
-    itemCell.appendChild(itemField);
-    row.appendChild(itemCell);
-
-    const descriptionCell = document.createElement('td');
-    const descriptionField = document.createElement('div');
-    descriptionField.className = 'invoice-field description-field';
-    descriptionField.contentEditable = 'true';
-    descriptionField.dataset.placeholder = 'Description';
-    descriptionField.textContent = values.description || '';
-    descriptionCell.appendChild(descriptionField);
-    row.appendChild(descriptionCell);
-
-    const amountCell = document.createElement('td');
-    amountCell.className = 'amount-cell';
-    const wrapper = document.createElement('div');
-    wrapper.className = 'amount-wrapper';
-
-    const amountField = document.createElement('span');
-    amountField.className = 'invoice-field amount-field';
-    amountField.contentEditable = 'true';
-    amountField.dataset.placeholder = '0.00';
-    amountField.textContent = values.amount ? formatAmountInput(values.amount) : '';
-
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.className = 'invoice-remove';
-    removeBtn.setAttribute('aria-label', 'Remove item');
-    removeBtn.innerHTML = '&times;';
-
-    wrapper.appendChild(amountField);
-    wrapper.appendChild(removeBtn);
-    amountCell.appendChild(wrapper);
-    row.appendChild(amountCell);
-
-    itemsBody?.appendChild(row);
-    renumberRows();
-    updateTotals();
-  }
-
-  function ensureAtLeastOneRow() {
-    if (!itemsBody) return;
-    if (!itemsBody.querySelector('tr.item')) {
-      createItemRow();
-    } else {
-      renumberRows();
-      updateTotals();
-    }
-  }
-
-  ensureAtLeastOneRow();
-
-  async function fetchNextInvoiceNumber() {
-    try {
-      const response = await fetch('/api/invoices/next-number', { credentials: 'same-origin' });
-      if (!response.ok) return null;
-      const data = await response.json().catch(() => null);
-      if (data && typeof data.invoice_number === 'string') {
-        return data.invoice_number;
-      }
-      return null;
+      known = await getJSON('/api/invoices');
     } catch (err) {
-      console.warn('Unable to fetch next invoice number', err);
-      return null;
+      host.innerHTML = `<div class="result-item">${escapeHtml(err.message)}</div>`;
+      return;
     }
-  }
+    const party = (key, title, pick) => `
+      <div class="inv-party">
+        <div class="intern-doc-title">${title}</div>
+        ${known[key === 'client' ? 'clients' : 'signatories'].length ? `
+          <div class="ln-field"><select data-pick="${key}"><option value="">${pick}</option></select></div>` : ''}
+        ${PERSON[key].map(([k, label]) => field(label + (k === 'name' ? ' *' : ''),
+          `<input type="text" data-${key}="${k}" maxlength="${k === 'address' ? 400 : 160}" />`)).join('')}
+      </div>`;
 
-  async function ensureInvoiceNumberPrefill() {
-    if (!invoiceNumberField) return;
-    const current = invoiceNumberField.textContent.trim();
-    if (current && current !== '0001') return;
-    const nextNumber = await fetchNextInvoiceNumber();
-    if (nextNumber) {
-      invoiceNumberField.textContent = nextNumber;
+    const card = el('div', 'form-card inv-form');
+    card.innerHTML = `
+      <h3>${existing ? `Edit Invoice ${escapeHtml(existing.number)}` : 'New Invoice'}</h3>
+      <div class="intern-section">
+        <div class="intern-doc-title">Case <span class="ln-optional">(optional)</span></div>
+        <div class="ln-grid inv-case">
+          <div class="ln-field"><select data-case="year"><option value="">Year</option></select></div>
+          <div class="ln-field"><select data-case="month" disabled><option value="">Month</option></select></div>
+          <div class="ln-field"><select data-case="name" disabled><option value="">Case (Petitioner v. Respondent)</option></select></div>
+        </div>
+      </div>
+      <div class="ln-grid inv-three">
+        ${field('Invoice Number', '<input type="text" id="inv-number" maxlength="40" />')}
+        ${field('Invoice Date', '<input type="date" id="inv-date" />')}
+        ${field('Currency', '<input type="text" id="inv-currency" maxlength="60" />')}
+      </div>
+      <div class="inv-parties">
+        ${party('signatory', 'From (signs the invoice)', 'Choose a saved person')}
+        ${party('client', 'To', 'Choose a saved client')}
+      </div>
+      <div class="intern-section">
+        <div class="intern-doc-title">Items</div>
+        <div class="inv-items-head" aria-hidden="true">
+          <span>S/N</span><span>Item</span><span>Description</span><span class="inv-amount-head">Amount</span><span></span>
+        </div>
+        <div class="inv-items"></div>
+        <div class="inv-total">
+          <button type="button" class="btn-secondary" data-act="add">Add Item</button>
+          <div><span>Total&ensp;</span><strong data-total>0.00</strong></div>
+        </div>
+      </div>
+      <div class="intern-section">
+        <div class="cl-name-option page-numbers">
+          <label class="page-numbers-toggle"><input type="checkbox" id="inv-paid" /><span>Payment Received</span></label>
+        </div>
+        <div class="inv-pay-fields" hidden>
+          <div class="ln-grid inv-three">
+            ${field('Amount Received', '<input type="text" id="inv-pay-amount" inputmode="decimal" placeholder="0.00" />')}
+            ${field('Date', '<input type="date" id="inv-pay-date" />')}
+            ${field('Time', '<input type="time" id="inv-pay-time" />')}
+          </div>
+          <div class="ln-grid inv-mode"></div>
+        </div>
+      </div>
+      ${field('Notes', '<textarea id="inv-notes" maxlength="2000" placeholder="Printed above the signature, e.g. 50% advance."></textarea>')}
+      <div class="letterhead-picker">
+        <div class="intern-doc-title">Letterhead</div>
+        <div class="letterhead-thumbs"></div>
+      </div>
+      <div class="form-actions form-actions-right">
+        ${existing ? '<button type="button" class="btn-ghost" data-act="back">Cancel</button>' : ''}
+        <button type="button" class="btn-primary" data-act="save">Save &amp; Download</button>
+      </div>`;
+    host.append(card);
+    const $in = (sel) => card.querySelector(sel);
+
+    // -- currency, items, total
+    const currency = $in('#inv-currency');
+    currency.value = existing?.currency || known.currency;
+    const code = () => currencyCode(currency.value || known.currency);
+    const items = $in('.inv-items');
+    const payAmount = $in('#inv-pay-amount');
+    let payTyped = Boolean(existing?.payment);    // until then it follows the total
+
+    function tidy(input) {
+      const n = toPaise(input.value);
+      if (n) input.value = money(n, code());
     }
-  }
-
-  ensureInvoiceNumberPrefill();
-
-  if (invoiceDateField) {
-    invoiceDateField.textContent = normaliseInvoiceDate(invoiceDateField.textContent, {
-      fallbackToToday: true,
-    });
-    invoiceDateField.addEventListener('blur', () => {
-      invoiceDateField.textContent = normaliseInvoiceDate(invoiceDateField.textContent, {
-        fallbackToToday: true,
+    function retotal() {
+      let sum = 0;
+      items.querySelectorAll('.inv-item').forEach((row, i) => {
+        row.querySelector('.inv-sn').textContent = i + 1;
+        sum += toPaise(row.querySelector('.inv-amount').value);
       });
+      $in('[data-total]').textContent = `${code()} ${money(sum, code())}`;
+      if (!payTyped) payAmount.value = sum ? money(sum, code()) : '';
+    }
+    function addItem(values = {}) {
+      const row = el('div', 'inv-item');
+      row.innerHTML = `
+        <div class="inv-sn"></div>
+        <label>Item</label><textarea class="inv-name" maxlength="200" aria-label="Item" placeholder="Professional Fees"></textarea>
+        <label>Description</label><textarea class="inv-desc" maxlength="2000" aria-label="Description" placeholder="Towards…"></textarea>
+        <label>Amount</label><input type="text" class="inv-amount" inputmode="decimal" aria-label="Amount" placeholder="0.00" />
+        <button type="button" class="icon-btn icon-danger" title="Remove item"><i class="fa-solid fa-trash" aria-hidden="true"></i><span class="sr-only">Remove item</span></button>`;
+      row.querySelector('.inv-name').value = values.item || '';
+      row.querySelector('.inv-desc').value = values.description || '';
+      const amount = row.querySelector('.inv-amount');
+      amount.value = values.amount ? money(toPaise(values.amount), code()) : '';
+      amount.addEventListener('input', retotal);
+      amount.addEventListener('blur', () => tidy(amount));
+      row.querySelector('button').addEventListener('click', () => {
+        row.remove();
+        if (!items.children.length) addItem(); else retotal();
+      });
+      items.append(row);
+      retotal();
+      return row;
+    }
+    (existing?.items?.length ? existing.items : [{}]).forEach(addItem);
+    $in('[data-act="add"]').addEventListener('click', () => addItem().querySelector('.inv-name').focus());
+    currency.addEventListener('input', retotal);
+    currency.addEventListener('blur', () => {
+      if (!currency.value.trim()) currency.value = known.currency;
+      card.querySelectorAll('.inv-amount, #inv-pay-amount').forEach(tidy);
+      retotal();
     });
-  }
 
-  addItemBtn?.addEventListener('click', () => {
-    createItemRow();
-    const lastRow = itemsBody?.lastElementChild;
-    const firstField = lastRow?.querySelector('.item-field');
-    firstField?.focus();
-  });
+    // -- people
+    Object.keys(PERSON).forEach((key) => {
+      const box = (k) => $in(`[data-${key}="${k}"]`);
+      const fill = (p) => PERSON[key].forEach(([k]) => { box(k).value = p[k] || ''; });
+      if (existing) fill(existing[key]);
+      const pick = $in(`[data-pick="${key}"]`);
+      if (!pick) return;
+      const list = known[key === 'client' ? 'clients' : 'signatories'];
+      list.forEach((p, i) => { const o = el('option'); o.value = String(i); o.textContent = p.name; pick.append(o); });
+      pick.addEventListener('change', () => { if (pick.value) fill(list[Number(pick.value)]); });
+    });
 
-  itemsBody?.addEventListener('input', event => {
-    const target = event.target;
-
-    if (target.matches('.amount-field')) {
-      const clean = target.textContent.replace(/[^\d.]/g, '');
-      const parts = clean.split('.');
-      let integral = parts[0];
-      let fractional = parts.slice(1).join('');
-      if (fractional.length > 2) fractional = fractional.slice(0, 2);
-      if (!integral && fractional) integral = '0';
-      const normalised =
-        fractional !== ''
-          ? `${integral || '0'}.${fractional}`
-          : integral;
-      target.textContent = normalised;
-      if (document.activeElement === target) {
-        const selection = window.getSelection();
-        if (selection) {
-          const range = document.createRange();
-          range.selectNodeContents(target);
-          range.collapse(false);
-          selection.removeAllRanges();
-          selection.addRange(range);
+    // -- payment
+    const paid = $in('#inv-paid');
+    const mode = $in('.inv-mode');
+    const typed = { ...(existing?.payment || {}) };   // survives switching the mode
+    function drawMode(name) {
+      mode.innerHTML = `<div class="ln-field"><span>Mode of Payment</span><select id="inv-mode">
+        <option value="">Choose…</option>${known.modes.map((m) => `<option>${escapeHtml(m.name)}</option>`).join('')}</select></div>`;
+      const fields = known.modes.find((m) => m.name === name)?.fields || [];
+      fields.forEach((f) => {
+        const wrap = el('div');
+        wrap.innerHTML = field(f.label, f.key === 'dated' ? '<input type="date" id="inv-dated" />'
+          : `<input type="text" data-pay="${f.key}" maxlength="${f.key === 'card' ? 4 : 80}"${f.key === 'card' ? ' inputmode="numeric" placeholder="Last 4 digits"' : ''} />`);
+        mode.append(wrap.firstElementChild);
+        const input = mode.querySelector(`[data-pay="${f.key}"]`);
+        if (input) {
+          input.value = typed[f.key] || '';
+          input.addEventListener('input', () => { typed[f.key] = input.value; });
         }
-      }
-      updateTotals();
-    }
-  });
-
-  itemsBody?.addEventListener('blur', event => {
-    const target = event.target;
-    if (target.matches('.amount-field')) {
-      target.textContent = formatAmountInput(target.textContent);
-      updateTotals();
-    } else if (target.matches('.item-field, .description-field')) {
-      target.textContent = target.textContent.trim();
-    }
-  }, true);
-
-  itemsBody?.addEventListener('click', event => {
-    const removeBtn = event.target.closest('.invoice-remove');
-    if (!removeBtn) return;
-    const row = removeBtn.closest('tr.item');
-    if (!row || !itemsBody) return;
-
-    if (itemsBody.querySelectorAll('tr.item').length === 1) {
-      row.querySelectorAll('.invoice-field').forEach(field => {
-        field.textContent = '';
       });
-    } else {
-      row.remove();
+      if (mode.querySelector('#inv-dated')) initIndianDateField('inv-dated', typed.dated || '');
+      const select = mode.querySelector('#inv-mode');
+      select.value = name;
+      select.addEventListener('change', () => {
+        typed.dated = document.getElementById('inv-dated')?.value || typed.dated;
+        drawMode(select.value);
+      });
+      convertAllSelectsToLLD(mode);
     }
-    renumberRows();
-    updateTotals();
-  });
+    drawMode(existing?.payment?.mode || '');
+    paid.addEventListener('change', () => { $in('.inv-pay-fields').hidden = !paid.checked; });
+    if (existing?.payment) {
+      paid.checked = true;
+      $in('.inv-pay-fields').hidden = false;
+      payAmount.value = money(toPaise(existing.payment.amount), code());
+      $in('#inv-pay-time').value = existing.payment.paid_time || '';
+    }
+    payAmount.addEventListener('input', () => { payTyped = payAmount.value.trim() !== ''; });
+    payAmount.addEventListener('blur', () => tidy(payAmount));
 
-  function collectInvoiceData() {
-    const invoiceNumber = invoiceNumberField ? invoiceNumberField.textContent.trim() : '';
-    const invoiceDate = normaliseInvoiceDate(
-      invoiceDateField ? invoiceDateField.textContent : '',
-      { fallbackToToday: true }
-    );
-    if (invoiceDateField) invoiceDateField.textContent = invoiceDate;
-    const clientName = textContent(invoiceBox.querySelector('[data-client-name]')) || 'client';
-    const issuerLines = extractLines(invoiceBox.querySelector('[data-issuer-block]'), {
-      ignoreHeadings: ['from'],
-    });
-    const recipientLines = extractLines(invoiceBox.querySelector('[data-recipient-block]'), {
-      ignoreHeadings: ['to'],
-    });
+    // -- the rest
+    initIndianDateField('inv-date', existing ? dmyToIso(existing.invoice_date) : todayIso());
+    initIndianDateField('inv-pay-date', existing?.payment ? existing.payment.paid_on : todayIso());
+    $in('#inv-notes').value = existing?.notes || '';
+    const number = $in('#inv-number');
+    if (existing) {
+      number.value = existing.number;
+      number.disabled = true;
+    } else {
+      getJSON('/api/invoices/next-number').then((d) => { if (!number.value) number.value = d.invoice_number; }).catch(() => {});
+    }
+    convertAllSelectsToLLD(card);
+    const chosenCase = casePicker(card, existing
+      ? { year: existing.case_year, month: existing.case_month, name: existing.case_name }
+      : { year: host.dataset.caseYear, month: host.dataset.caseMonth, name: host.dataset.caseName });
+    const chosenLetterhead = letterheads($in('.letterhead-thumbs'), existing?.letterhead_id ?? null);
 
-    const items = [];
-    itemsBody?.querySelectorAll('tr.item').forEach((row, index) => {
-      const itemField = row.querySelector('.item-field');
-      const descriptionField = row.querySelector('.description-field');
-      const amountField = row.querySelector('.amount-field');
-
-      const item = itemField ? itemField.textContent.trim() : '';
-      const description = descriptionField ? descriptionField.textContent.trim() : '';
-      const amountValue = amountField ? amountField.textContent.trim() : '';
-      const amountNumber = normaliseAmount(amountValue);
-
-      if (item || description || amountNumber !== null) {
-        items.push({
-          sn: String(index + 1),
-          item,
-          description,
-          amount: amountNumber !== null ? amountNumber.toFixed(2) : '',
+    $in('[data-act="back"]')?.addEventListener('click', manageForm);
+    const save = $in('[data-act="save"]');
+    save.addEventListener('click', async () => {
+      const picked = chosenCase();
+      if (picked.case_year && !picked.case_name) { alert('Choose the case, or set Year back to “Year”.'); return; }
+      const person = (key) => Object.fromEntries(PERSON[key].map(([k]) => [k, $in(`[data-${key}="${k}"]`).value]));
+      const payload = {
+        ...picked,
+        invoice_number: number.value,
+        invoice_date: document.getElementById('inv-date').value,
+        currency: currency.value,
+        signatory: person('signatory'),
+        client: person('client'),
+        items: Array.from(items.children, (row) => ({
+          item: row.querySelector('.inv-name').value,
+          description: row.querySelector('.inv-desc').value,
+          amount: row.querySelector('.inv-amount').value,
+        })),
+        payment: null,
+        notes: $in('#inv-notes').value,
+        letterhead_id: chosenLetterhead(),
+      };
+      if (paid.checked) {
+        payload.payment = {
+          amount: payAmount.value,
+          paid_on: document.getElementById('inv-pay-date').value,
+          paid_time: $in('#inv-pay-time').value,
+          mode: mode.querySelector('#inv-mode').value,
+          dated: document.getElementById('inv-dated')?.value || '',
+        };
+        mode.querySelectorAll('[data-pay]').forEach((i) => { payload.payment[i.dataset.pay] = i.value; });
+      }
+      save.disabled = true;
+      try {
+        const r = await fetch(existing ? `/api/invoices/${existing.id}` : '/invoice/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': _csrfToken() },
+          body: JSON.stringify(payload),
         });
+        if (!r.ok) {
+          const data = await r.json().catch(() => ({}));
+          alert(data.msg || 'The invoice could not be saved.');
+          return;
+        }
+        const id = existing ? existing.id : r.headers.get('X-Invoice-Id');
+        const a = el('a');
+        a.href = `/api/invoices/${id}/pdf?download=1`;
+        a.download = '';
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setActive(manageCard, [newCard]);
+        manageForm();
+      } catch (err) {
+        alert(`The invoice could not be saved: ${err.message || err}`);
+      } finally {
+        save.disabled = false;
       }
     });
+  }
 
-    const today = new Date();
-    const stamp = formatDateDDMMYYYY(today);
-    const identifier = invoiceNumber || 'invoice';
-    const filenameParts = [identifier, clientName, invoiceDate || stamp]
-      .map(sanitizeForFilename)
-      .filter(Boolean);
-    const suggestedFilename = `${filenameParts.join('_') || `invoice_${stamp}`}.pdf`;
-
-    return {
-      invoice_number: invoiceNumber,
-      invoice_date: invoiceDate,
-      client_name: clientName,
-      issuer_lines: issuerLines,
-      recipient_lines: recipientLines,
-      items,
-      total: totalDisplay ? totalDisplay.textContent.replace(/,/g, '') : '',
-      generated_at: today.toISOString(),
-      suggested_filename: suggestedFilename,
-      case_year: caseContext.year,
-      case_month: caseContext.month,
-      case_name: caseContext.caseName,
-      letterhead_id: _selectedLetterheadId,
+  // ---- Year / Month / Case -------------------------------------------------
+  function casePicker(card, start) {
+    const [year, month, name] = ['year', 'month', 'name'].map((k) => card.querySelector(`[data-case="${k}"]`));
+    const fill = (sel, first, list) => {
+      sel.innerHTML = '';
+      [first, ...list].forEach((v, i) => { const o = el('option'); o.value = i ? v : ''; o.textContent = v; sel.append(o); });
+      sel.value = '';
+      sel.disabled = !list.length;
     };
+    const months = async () => {
+      fill(name, 'Case (Petitioner v. Respondent)', []);
+      fill(month, 'Month', year.value ? (await getJSON(`/api/months?${new URLSearchParams({ year: year.value })}`)).months || [] : []);
+    };
+    const cases = async () => {
+      fill(name, 'Case (Petitioner v. Respondent)', month.value
+        ? (await getJSON(`/api/cases?${new URLSearchParams({ year: year.value, month: month.value })}`)).cases || [] : []);
+    };
+    year.addEventListener('change', months);
+    month.addEventListener('change', cases);
+    (async () => {
+      fill(year, 'Year', (await getJSON('/api/years')).years || []);
+      if (!start.year) return;
+      year.value = start.year; await months();
+      month.value = start.month; await cases();
+      name.value = start.name;
+    })().catch(() => {});
+    return () => ({ case_year: year.value, case_month: month.value, case_name: name.value });
   }
 
-  function parseFilenameFromDisposition(disposition) {
-    if (!disposition) return null;
-    const match = /filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i.exec(disposition);
-    return match ? decodeURIComponent(match[1]) : null;
+  // ---- letterhead pictures ---------------------------------------------------
+  function letterheads(box, start) {
+    let chosen = start;
+    const add = (id, label, thumb) => {
+      const tile = el('div', `letterhead-thumb${id === chosen ? ' selected' : ''}`);
+      tile.tabIndex = 0;
+      tile.setAttribute('role', 'button');
+      if (thumb) {
+        const frame = el('div', 'letterhead-thumb-preview');
+        const img = el('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        img.src = thumb;
+        img.addEventListener('error', () => {
+          frame.innerHTML = '<span class="letterhead-thumb-fallback"><i class="fa-solid fa-file-lines"></i></span>';
+        });
+        frame.append(img);
+        tile.append(frame);
+      }
+      const text = el('span', 'letterhead-thumb-label');
+      text.textContent = label;
+      tile.append(text);
+      const pick = () => {
+        chosen = id;
+        box.querySelectorAll('.letterhead-thumb').forEach((t) => t.classList.toggle('selected', t === tile));
+      };
+      tile.addEventListener('click', pick);
+      tile.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+      box.append(tile);
+    };
+    add(null, 'None');
+    getJSON('/api/letterheads').then((data) => {
+      (data.letterheads || []).forEach((lh) => add(lh.id, lh.label, lh.thumbnail_url || lh.image_url));
+    }).catch(() => {});
+    return () => chosen;
   }
 
-  async function handleDownload() {
-    if (!downloadBtn) return;
-    const payload = collectInvoiceData();
-    const url = downloadBtn.dataset.downloadUrl || '/invoice/save';
-
+  // ---- Manage Invoices -------------------------------------------------------
+  async function manageForm() {
+    host.innerHTML = '';
+    const card = el('div', 'form-card');
+    card.innerHTML = `
+      <h3>Manage Invoices</h3>
+      <div class="form-grid"><input type="text" id="inv-search" class="full-span" placeholder="Search by client, case or invoice number…" aria-label="Search invoices" /></div>
+      <div class="results inv-list"></div>`;
+    host.append(card);
+    const list = card.querySelector('.inv-list');
+    const say = (text) => { list.innerHTML = `<div class="result-item">${escapeHtml(text)}</div>`; };
+    let rows;
     try {
-      downloadBtn.disabled = true;
-      downloadBtn.classList.add('is-busy');
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-          'X-CSRF-Token': _csrfToken(),
-        },
-        credentials: 'same-origin',
-        body: JSON.stringify(payload),
-      });
-
-      if (!response.ok) {
-        let message = `Server responded with ${response.status}`;
-        try {
-          const data = await response.json();
-          if (data && typeof data.msg === 'string' && data.msg) {
-            message = data.msg;
-          }
-        } catch {
-          const text = await response.text().catch(() => '');
-          if (text) message = text;
-        }
-        throw new Error(message);
-      }
-
-      const blob = await response.blob();
-      const disposition = response.headers.get('Content-Disposition');
-      const finalNumber = response.headers.get('X-Invoice-Number');
-      if (finalNumber && invoiceNumberField) {
-        invoiceNumberField.textContent = finalNumber;
-      }
-
-      let filename = parseFilenameFromDisposition(disposition);
-      if (!filename) {
-        const fallbackNumber = finalNumber || payload.invoice_number || '';
-        const parts = [
-          fallbackNumber,
-          caseContext.caseName || payload.client_name || 'client',
-          payload.invoice_date || formatDateDDMMYYYY(new Date()),
-        ]
-          .map(sanitizeForFilename)
-          .filter(Boolean);
-        const baseName = parts.join('_') || 'invoice';
-        filename = `${baseName}.pdf`;
-      }
-
-      if (!filename.toLowerCase().endsWith('.pdf')) {
-        filename += '.pdf';
-      }
-
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+      rows = (await getJSON('/api/invoices')).invoices;
     } catch (err) {
-      console.error('Invoice PDF download failed', err);
-      let message = 'Unable to generate the PDF right now. Please try again or contact your administrator.';
-      if (err && typeof err.message === 'string' && err.message) {
-        message = err.message;
-      }
-      window.alert(message);
-    } finally {
-      downloadBtn.disabled = false;
-      downloadBtn.classList.remove('is-busy');
+      say(err.message);
+      return;
     }
+    const draw = () => {
+      const q = card.querySelector('#inv-search').value.trim().toLowerCase();
+      const found = rows.filter((r) => [r.number, r.client.name, r.case_name, r.signatory.name]
+        .some((v) => (v || '').toLowerCase().includes(q)));
+      list.innerHTML = '';
+      if (!found.length) say(rows.length ? 'No invoice matches.' : 'No invoices yet.');
+      found.forEach((r) => list.append(invoiceRow(r)));
+    };
+    card.querySelector('#inv-search').addEventListener('input', draw);
+    draw();
   }
 
-  downloadBtn?.addEventListener('click', handleDownload);
-});
+  function invoiceRow(r) {
+    const row = el('div', 'result-item case-result');
+    const info = el('div');
+    info.style.cssText = 'flex:1;min-width:0;';
+    const name = el('div', 'name');
+    name.textContent = r.client.name || 'No client name';
+    const meta = el('div', 'case-meta');
+    meta.textContent = [r.number, r.invoice_date, r.case_name,
+      r.payment ? `Paid by ${r.payment.mode}` : r.older ? '' : 'No payment recorded'].filter(Boolean).join(' · ');
+    info.append(name, meta);
+    const total = el('span', 'badge');
+    total.textContent = r.total_text;
+    const icons = el('div', 'icon-row');
+    const icon = (tag, title, fa) => {
+      const b = el(tag, 'icon-btn');
+      if (tag === 'button') b.type = 'button';
+      b.title = title;
+      b.innerHTML = `<i class="fa-solid ${fa}" aria-hidden="true"></i><span class="sr-only">${title}</span>`;
+      icons.append(b);
+      return b;
+    };
+    const src = `/api/invoices/${r.id}/pdf`;
+    const view = icon('button', 'Preview', 'fa-eye');
+    view.addEventListener('click', () => openDocViewer({
+      src, name: r.file || `Invoice ${r.number}.pdf`, downloadHref: `${src}?download=1`, opener: view }));
+    icon('a', 'Download', 'fa-download').href = `${src}?download=1`;
+    icon('button', 'Edit', 'fa-pen').addEventListener('click', () => invoiceForm(r));
+    row.append(info, total, icons);
+    return row;
+  }
+
+  // ---- cards: choosing the active one again closes it --------------------------
+  [[newCard, manageCard, () => invoiceForm()], [manageCard, newCard, manageForm]].forEach(([card, other, open]) => {
+    const activate = () => {
+      if (card.classList.contains('active')) {
+        card.classList.remove('active');
+        card.setAttribute('aria-pressed', 'false');
+        host.innerHTML = '';
+        return;
+      }
+      setActive(card, [other]);
+      open();
+    };
+    card.addEventListener('click', activate);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+    });
+  });
+  if (host.dataset.caseName) newCard.click();     // came from a case
+})();

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 # ---- Standard library ----------------------------------------------------
 import logging
+import hashlib
 import os
 import re
 import sqlite3
@@ -18,7 +19,6 @@ import shutil
 import secrets
 import tempfile
 from concurrent.futures import TimeoutError as FutureTimeout
-from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from html.parser import HTMLParser
 from contextlib import contextmanager, suppress
@@ -71,6 +71,7 @@ from services.users import (
 )
 from services.email import send_email_async, EmailConfigError, clear_email_cache
 from services import calendar_events as cal
+from services import invoices as inv
 from services import reminders as rem
 from services.digest import send_daily_digest
 from services.rate_limit import is_rate_limited, record_success
@@ -291,19 +292,6 @@ def _wants_json_response() -> bool:
 def _sanitize_filename_fragment(value: str) -> str:
     """Strip anything that isn't alphanumeric, dash, or underscore."""
     return re.sub(r"[^a-zA-Z0-9_-]+", "", (value or "").strip().replace(" ", "-")).lower()
-
-
-def _build_invoice_filename(invoice: Dict[str, Any]) -> str:
-    parts = [
-        _sanitize_filename_fragment(invoice.get("invoice_number", "")),
-        _sanitize_filename_fragment(invoice.get("client_name", "")),
-        _sanitize_filename_fragment(invoice.get("invoice_date", "")),
-    ]
-    filtered = [part for part in parts if part]
-    base = "_".join(filtered) or "invoice"
-    if not base.endswith(".pdf"):
-        base += ".pdf"
-    return base
 
 
 def safe_text(value: Any) -> str:
@@ -2798,9 +2786,10 @@ def api_rename_case():
         try:
             conn = get_app_db()
             cal.rename_case_events(conn, rel.parts[0], rel.parts[1], rel.parts[2], new_name)
+            inv.rename_case(conn, rel.parts[0], rel.parts[1], rel.parts[2], new_name)
             conn.commit()
         except Exception:
-            log.exception("Calendar event cascade failed for rename of %s", rel)
+            log.exception("Calendar / invoice cascade failed for rename of %s", rel)
 
     return jsonify({"ok": True, "new_path": str(target)})
 
@@ -4756,254 +4745,38 @@ def delete_message_action(message_id: int):
 # ════════════════════════════════════════════════════════════════════
 #
 # PDF invoice generation via ReportLab, auto-incrementing invoice
-# numbers, and storage to FS_ROOT/Invoices/<year>/.
+# numbers, and storage in FS_ROOT/Invoices/
+# (and a copy in the case's own Invoices folder).
 #
-# Helpers: generate_invoice_pdf (PDF builder), _invoice_target_path,
-#          _insert_invoice_row, _compute_next_invoice_number, etc.
-# Routes: /invoice (form), /invoice/save, /api/invoices/next-number
+# Helpers: services/invoices.py (rules, PDFs), _invoice_target_path,
+#          _save_invoice_file, _compute_next_invoice_number, etc.
+# Routes: /invoice (page), /invoice/save, /api/invoices/...
 # ════════════════════════════════════════════════════════════════════
 
 # ---- PDF generation (ReportLab) ------------------------------------------
-def generate_invoice_pdf(invoice: Dict[str, Any]) -> tuple[BytesIO, str]:
-    """Build an A4 invoice PDF and return (BytesIO buffer, suggested filename)."""
-    try:
-        from reportlab.lib import colors
-        from reportlab.lib.pagesizes import A4
-        from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-        from reportlab.lib.units import mm
-        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    except ImportError as exc:  # pragma: no cover - dependency guard
-        raise RuntimeError(
-            "ReportLab is required to generate invoices. Install it with `pip install reportlab`."
-        ) from exc
+# With no letterhead chosen the sheet is probably headed paper, so the room its
+# header and footer need is still left free (mm).
+_INVOICE_BLANK_BAND = (48.0, 25.0)
+_INVOICE_BAND_GAP_MM = 6.0
 
-    pdf_buffer = BytesIO()
-    letterhead_path = _resolve_letterhead_path(invoice.get("letterhead_id"))
-    letterhead_margin = 12.7 * mm  # existing half-inch allowance for printed letterhead
-    extra_letterhead_margin = 25.4 * mm  # add one more inch for larger letterheads
-    top_margin = (24 * mm) + letterhead_margin + extra_letterhead_margin
-    page_w, page_h = A4
-    doc = SimpleDocTemplate(
-        pdf_buffer,
-        pagesize=A4,
-        leftMargin=18 * mm,
-        rightMargin=18 * mm,
-        topMargin=top_margin,
-        bottomMargin=20 * mm,
-        title=f"Invoice {invoice.get('invoice_number') or ''}".strip() or "Invoice",
-    )
 
-    def _on_invoice_page(canvas, doc_inner):
-        # Letterhead (image or PDF) is stamped behind every page after the
-        # document is built — see _apply_letterhead_to_pdf below.  The top
-        # margin reserved above keeps content clear of the letterhead band
-        # on every page, including subsequent pages of multi-page invoices.
-        pass
+def _invoice_band(letterhead_id: Any) -> tuple[float, float]:
+    """(top, bottom) in mm that keep clear of the letterhead's own printing."""
+    measured = _measure_letterhead_margins(letterhead_id)
+    if not measured:
+        return _INVOICE_BLANK_BAND
+    return (max(measured["header_mm"], 14.0) + _INVOICE_BAND_GAP_MM,
+            max(measured["footer_mm"], 12.0) + _INVOICE_BAND_GAP_MM)
 
-    AVAILABLE_MARGIN = 24  # ensure tables stay comfortably within the frame
-    available_width = max(doc.width - AVAILABLE_MARGIN, doc.width * 0.9)
 
-    styles = getSampleStyleSheet()
-    title_style = styles["Title"].clone("InvoiceTitle")
-    title_style.fontSize = 22
-    title_style.leading = 26
-    title_style.alignment = 0
-
-    meta_block_style = ParagraphStyle(
-        "InvoiceMetaBlock",
-        parent=styles["Normal"],
-        fontSize=11,
-        leading=14,
-        alignment=2,
-        leftIndent=available_width * 0.55,
-    )
-    party_style = ParagraphStyle("InvoiceParty", parent=styles["Normal"], fontSize=10, leading=14)
-    party_style_right = ParagraphStyle(
-        "InvoicePartyRight", parent=party_style, alignment=2  # right-align
-    )
-    table_header_style = ParagraphStyle(
-        "InvoiceHeader",
-        parent=styles["Normal"],
-        fontSize=10,
-        leading=13,
-        alignment=1,
-        textColor=colors.whitesmoke,
-        spaceAfter=4,
-    )
-    table_cell_style = ParagraphStyle("InvoiceCell", parent=styles["Normal"], fontSize=10, leading=13)
-    money_style = ParagraphStyle(
-        "InvoiceMoney", parent=styles["Normal"], fontSize=10, leading=13, alignment=2
-    )
-    total_label_style = ParagraphStyle(
-        "InvoiceTotalLabel", parent=styles["Normal"], fontSize=10, leading=13, alignment=2
-    )
-
-    TWO_PLACES = Decimal("0.01")
-
-    def as_decimal(value: Any, default: Decimal = Decimal("0")) -> Decimal:
-        if value in (None, "", False):
-            return default
-        try:
-            return Decimal(str(value))
-        except (InvalidOperation, ValueError, TypeError):
-            return default
-
-    def money_text(amount: Decimal) -> str:
-        quantized = amount.quantize(TWO_PLACES)
-        return f"{quantized:,}"
-
-    raw_items = invoice.get("items") or []
-    processed_items: list[dict[str, Any]] = []
-    sum_from_items = Decimal("0")
-    for row in raw_items:
-        if not isinstance(row, dict):
-            continue
-        amount = as_decimal(row.get("amount"))
-        sum_from_items += amount
-        processed_items.append(
-            {
-                "sn": str(row.get("sn") or ""),
-                "item": row.get("item") or "",
-                "description": row.get("description") or "",
-                "amount": amount,
-                "amount_display": money_text(amount),
-            }
-        )
-
-    requested_total = as_decimal(
-        invoice.get("total"), sum_from_items if processed_items else Decimal("0")
-    )
-    if processed_items and requested_total == Decimal("0") and sum_from_items > Decimal("0"):
-        requested_total = sum_from_items
-    total_display = money_text(requested_total)
-
-    story: list = []
-
-    story.append(Paragraph("INVOICE", title_style))
-    story.append(Spacer(1, 6))
-    story.append(Paragraph(_invoice_meta_block_html(invoice), meta_block_style))
-    story.append(Spacer(1, 18))
-
-    def format_party(heading: str, lines, alignment: str = "left"):
-        body = "<br/>".join(lines) if lines else "—"
-        style = party_style_right if alignment == "right" else party_style
-        return Paragraph(f"<b>{heading}</b><br/>{body}", style)
-
-    party_col_widths = [available_width * 0.55, available_width * 0.45]
-    parties_table = Table(
-        [
-            [
-                format_party("From", invoice.get("issuer_lines") or []),
-                format_party("To", invoice.get("recipient_lines") or [], alignment="right"),
-            ]
-        ],
-        colWidths=party_col_widths,
-    )
-    parties_table.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-                ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-            ]
-        )
-    )
-    story.append(parties_table)
-    story.append(Spacer(1, 18))
-
-    table_data = [
-        [
-            Paragraph("S/N", table_header_style),
-            Paragraph("Item", table_header_style),
-            Paragraph("Description", table_header_style),
-            Paragraph("Amount", table_header_style),
-        ]
-    ]
-
-    if processed_items:
-        for row in processed_items:
-            table_data.append(
-                [
-                    Paragraph(row.get("sn") or "", table_cell_style),
-                    Paragraph(row.get("item") or "", table_cell_style),
-                    Paragraph(row.get("description") or "", table_cell_style),
-                    Paragraph(row.get("amount_display") or "", money_style),
-                ]
-            )
-    else:
-        table_data.append(
-            [
-                Paragraph("", table_cell_style),
-                Paragraph("", table_cell_style),
-                Paragraph("No line items recorded", table_cell_style),
-                Paragraph("", money_style),
-            ]
-        )
-
-    table_data.append(
-        [
-            Paragraph("", table_cell_style),
-            Paragraph("", table_cell_style),
-            Paragraph("<b>Total</b>", total_label_style),
-            Paragraph(total_display, money_style),
-        ]
-    )
-
-    item_col_widths = [
-        available_width * 0.12,
-        available_width * 0.24,
-        available_width * 0.38,
-        available_width * 0.26,
-    ]
-    items_table = Table(
-        table_data,
-        colWidths=item_col_widths,
-        repeatRows=1,
-        splitByRow=1,
-        splitInRow=1,
-    )
-    items_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
-                ("LINEBELOW", (0, 0), (-1, 0), 1, colors.black),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
-                ("ALIGN", (0, 0), (0, -1), "CENTER"),
-                ("ALIGN", (3, 0), (3, -1), "RIGHT"),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("INNERGRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.lightgrey),
-                ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#f3f4f6")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-
-    story.append(items_table)
-    story.append(Spacer(1, 12))
-
-    doc.build(story, onFirstPage=_on_invoice_page, onLaterPages=_on_invoice_page)
-    pdf_buffer.seek(0)
-    final_buffer = _apply_letterhead_to_pdf(pdf_buffer, letterhead_path)
-    filename = _build_invoice_filename(invoice)
-    return final_buffer, filename
+def _render_invoice(data: Dict[str, Any]) -> bytes:
+    """The invoice as a PDF on its letterhead."""
+    lid = data.get("letterhead_id")
+    return _apply_letterhead_to_pdf(inv.invoice_pdf(data, *_invoice_band(lid)),
+                                    _resolve_letterhead_path(lid)).getvalue()
 
 
 # ---- Invoice metadata & numbering helpers --------------------------------
-def _invoice_meta_block_html(invoice: dict) -> str:
-    return (
-        "<font size=9><b>Invoice #</b></font><br/>"
-        f"{safe_text(invoice.get('invoice_number'))}<br/><br/>"
-        "<font size=9><b>Date</b></font><br/>"
-        f"{safe_text(invoice.get('invoice_date'))}"
-    )
-
 INVOICE_NUMBER_PAD = 5
 
 
@@ -5151,277 +4924,244 @@ def _invoice_target_path(
     return primary_path, case_path
 
 
-def _insert_invoice_row(
-    conn: sqlite3.Connection,
-    invoice_number: str,
-    case_year: Optional[str],
-    case_month: Optional[str],
-    case_name: Optional[str],
-    relative_path: str,
-    payload_json: str,
-    user_id: Optional[int],
-) -> None:
+def _write_invoice_pdf(path: Path, pdf_bytes: bytes) -> None:
+    """Write a PDF in one step, so a failure never leaves half a file."""
+    spare = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
     try:
-        conn.execute(
-            """
-            INSERT INTO invoices (
-                invoice_number,
-                case_year,
-                case_month,
-                case_name,
-                file_path,
-                payload_json,
-                generated_by
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                invoice_number,
-                case_year or None,
-                case_month or None,
-                case_name or None,
-                relative_path,
-                payload_json,
-                user_id,
-            ),
-        )
-    except sqlite3.IntegrityError as exc:
-        if "invoice_number" in str(exc).lower():
-            raise InvoiceNumberConflict from exc
-        raise
+        spare.write_bytes(pdf_bytes)
+        os.replace(spare, path)
+    except OSError as exc:
+        with suppress(OSError):
+            spare.unlink()
+        log.error("Unable to write invoice PDF: %s", exc, exc_info=True)
+        raise InvoiceStorageError("Unable to write the PDF to storage.") from exc
 
 
-def _clean_lines(values: Any) -> list[str]:
-    lines: list[str] = []
-    if not isinstance(values, list):
-        return lines
-    for item in values:
-        text = str(item or "").strip()
-        if text:
-            lines.append(text)
-    return lines
+def _invoice_case_dir(row) -> Optional[Path]:
+    """The invoice's case folder, or None when it has none or it is gone."""
+    if not (FS_ROOT and row["case_year"] and row["case_month"] and row["case_name"]):
+        return None
+    try:
+        path = _safe_path(FS_ROOT / row["case_year"] / row["case_month"] / row["case_name"], FS_ROOT)
+    except ValueError:
+        return None
+    return path if path.is_dir() else None
 
 
-_INVOICE_DATE_OUTPUT_FORMAT = "%d-%m-%Y"
-_INVOICE_DATE_ACCEPTED_FORMATS = (
-    "%d-%m-%Y",
-    "%Y-%m-%d",
-    "%d/%m/%Y",
-    "%d.%m.%Y",
-)
+def _save_invoice_file(conn: sqlite3.Connection, invoice_id: int, before=None) -> bytes:
+    """(Re)draw an invoice and put it on disk; returns the PDF.
 
+    An edited invoice is drawn again.  The file on disk is replaced
+    only if it is still exactly what was last written: one that someone changed
+    by hand, or that predates 4.11, is left alone and the new one goes beside
+    it.  *before* is the row as it was, when the edit may have moved the case.
+    """
+    row = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    data = inv.load_payload(row)
+    pdf_bytes = _render_invoice(data)
+    written = inv.load_payload(before or row).get("file_sha")
+    before = before or row
 
-def _normalize_invoice_date(value: Any) -> str:
-    raw = normalize_ws(str(value or ""))
-    if not raw:
-        return datetime.now().strftime(_INVOICE_DATE_OUTPUT_FORMAT)
-    for fmt in _INVOICE_DATE_ACCEPTED_FORMATS:
+    def ours(path: Optional[Path]) -> bool:
         try:
-            parsed = datetime.strptime(raw, fmt)
-            return parsed.strftime(_INVOICE_DATE_OUTPUT_FORMAT)
-        except ValueError:
-            continue
-    raise ValueError("Invoice date must be in DD-MM-YYYY format.")
+            return bool(written and path and path.is_file()
+                        and hashlib.sha256(path.read_bytes()).hexdigest() == written)
+        except OSError:
+            return False
+
+    if FS_ROOT is None:
+        raise InvoiceStorageError("File storage root is not configured.")
+    old_name = Path(row["file_path"]).name if row["file_path"] else ""
+    old_main = FS_ROOT / "Invoices" / old_name if old_name else None
+    old_case_dir, case_dir_now = _invoice_case_dir(before), _invoice_case_dir(row)
+    old_copy = old_case_dir / "Invoices" / old_name if old_case_dir and old_name else None
+    new_copy = case_dir_now / "Invoices" / old_name if case_dir_now and old_name else None
+
+    if ours(old_main) and (new_copy is None or not new_copy.exists() or ours(new_copy)):
+        main, copy = old_main, new_copy
+        if copy:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        where = (row["case_year"], row["case_month"], row["case_name"]) if case_dir_now else (None, None, None)
+        main, copy = _invoice_target_path(row["invoice_number"], *where)
+        g.invoice_files += [path for path in (main, copy) if path]
+    stale = old_copy if old_copy and old_copy != copy and ours(old_copy) else None
+
+    for path in filter(None, (main, copy)):
+        _write_invoice_pdf(path, pdf_bytes)
+    if stale:
+        with suppress(OSError):
+            stale.unlink()
+    data["file_sha"] = hashlib.sha256(pdf_bytes).hexdigest()
+    conn.execute("UPDATE invoices SET file_path = ?, payload_json = ? WHERE id = ?",
+                 (main.relative_to(FS_ROOT).as_posix(), json.dumps(data, ensure_ascii=False), invoice_id))
+    return pdf_bytes
 
 
-# ---- GET /invoice — render the invoice form ------------------------------
+def _invoice_case(payload: Dict[str, Any]) -> tuple[str, str, str]:
+    """The (year, month, case) chosen on the form; all three or none."""
+    parts = tuple(str(payload.get(k) or "").strip() for k in ("case_year", "case_month", "case_name"))
+    if not all(parts):
+        return ("", "", "")
+    if any(p in {'.', '..'} or '/' in p or '\\' in p for p in parts):
+        raise ValueError("Invalid case.")
+    if not _safe_path(FS_ROOT.joinpath(*parts), FS_ROOT).is_dir():
+        raise ValueError("That case folder was not found.")
+    return parts
+
+
+def _invoice_write(action):
+    """Run *action(conn)* in one transaction, turning failures into JSON."""
+    conn = get_app_db()
+    g.invoice_files = []        # new files, taken back if the entry is not saved
+    try:
+        with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            response = action(conn)
+        g.invoice_files = []
+        return response
+    except InvoiceNumberConflict:
+        return jsonify({"ok": False, "msg": "Invoice number already exists."}), 409
+    except ValueError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 400
+    except InvoiceStorageError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 500
+    except LookupError:
+        return jsonify({"ok": False, "msg": "Invoice not found."}), 404
+    except Exception:
+        log.exception("Invoice could not be saved")
+        return jsonify({"ok": False, "msg": "The invoice could not be saved."}), 500
+    finally:
+        for path in g.invoice_files:
+            with suppress(OSError):
+                path.unlink()
+
+
+def _invoice_row(conn: sqlite3.Connection, invoice_id: int):
+    row = conn.execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if not row:
+        raise LookupError(invoice_id)
+    return row
+
+
+def _invoice_json(row) -> Dict[str, Any]:
+    """Everything the Manage Invoices list and the edit form need."""
+    made_here = '"signatory"' in (row["payload_json"] or "")      # False before 4.11
+    data = inv.load_payload(row)
+    code = inv.currency_code(data["currency"])
+    return {
+        "id": row["id"], "number": row["invoice_number"], "invoice_date": data.get("invoice_date") or "",
+        "file": Path(row["file_path"]).name, "older": not made_here,
+        "case_year": row["case_year"] or "", "case_month": row["case_month"] or "", "case_name": row["case_name"] or "",
+        "total_text": f"{code} {inv.money(inv.total_of(data), code)}",
+        **{k: data.get(k) for k in ("signatory", "client", "items", "currency", "payment", "notes", "letterhead_id")},
+    }
+
+
+# ---- GET /invoice — New Invoice and Manage Invoices ------------------------
 @app.route("/invoice", methods=["GET"])
 @require_login
 def invoice_form():
-    case_year = (request.args.get("year") or "").strip()
-    case_month = (request.args.get("month") or "").strip()
-    case_name = (request.args.get("case") or "").strip()
-    case_context = None
-    if case_year and case_month and case_name:
-        case_context = {
-            "year": case_year,
-            "month": case_month,
-            "case": case_name,
-            "label": f"{case_year} / {case_month} — {case_name}",
-        }
-    try:
-        return render_template("invoice.html", case_context=case_context)
-    except Exception:
-        return render_template_string("""
-            <!doctype html><title>Generate Invoice</title>
-            <h1>Invoice Generator</h1>
-            <p>Unable to load the styled template. Please contact support.</p>
-        """)
+    case = {k: (request.args.get(k) or "").strip() for k in ("year", "month", "case")}
+    return render_template("invoice.html", case_context=case if all(case.values()) else None)
 
 
-# ---- POST /invoice/save — generate PDF, store on disk, return download ---
+# ---- POST /invoice/save — create an invoice, store it, return the PDF ------
 @app.post("/invoice/save")
 @require_login
 def invoice_save():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "msg": "Invalid invoice payload."}), 400
-    case_year = (payload.get("case_year") or "").strip()
-    case_month = (payload.get("case_month") or "").strip()
-    case_name = (payload.get("case_name") or "").strip()
-    requested_number = str(payload.get("invoice_number") or "").strip()
+    if FS_ROOT is None:
+        return jsonify({"ok": False, "msg": "File storage root is not configured."}), 500
+    user_id = g.current_user["id"]
 
-    try:
-        normalized_invoice_date = _normalize_invoice_date(payload.get("invoice_date"))
-    except ValueError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
+    def create(conn):
+        data = inv.clean_invoice(payload)
+        case = _invoice_case(payload)
+        number = normalize_ws(str(payload.get("invoice_number") or ""))[:40]
+        if number:
+            if conn.execute("SELECT 1 FROM invoices WHERE invoice_number = ?", (number,)).fetchone():
+                raise InvoiceNumberConflict
+            _ensure_counter_after_use(conn, _parse_invoice_number(number))
+        else:
+            number = _reserve_invoice_number(conn)
+        data.update(invoice_number=number, case_year=case[0], case_month=case[1], case_name=case[2])
+        invoice_id = conn.execute(
+            "INSERT INTO invoices (invoice_number, case_year, case_month, case_name, file_path, payload_json,"
+            " generated_by) VALUES (?, ?, ?, ?, '', ?, ?)",
+            (number, case[0] or None, case[1] or None, case[2] or None,
+             json.dumps(data, ensure_ascii=False), user_id)).lastrowid
+        pdf_bytes = _save_invoice_file(conn, invoice_id)
+        path = _invoice_row(conn, invoice_id)["file_path"]
+        response = send_file(BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True,
+                             download_name=Path(path).name)
+        response.headers["X-Invoice-Id"] = str(invoice_id)
+        return response
 
-    invoice_data: Dict[str, Any] = {
-        "invoice_number": requested_number,
-        "invoice_date": normalized_invoice_date,
-        "client_name": str(payload.get("client_name") or "").strip()[:180],
-        "issuer_lines": _clean_lines(payload.get("issuer_lines") or []),
-        "recipient_lines": _clean_lines(payload.get("recipient_lines") or []),
-        "generated_at": payload.get("generated_at") or datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
-        "letterhead_id": payload.get("letterhead_id"),
-    }
+    return _invoice_write(create)
 
-    two_places = Decimal("0.01")
 
-    def _as_decimal(value: Any, default: Decimal = Decimal("0")) -> Decimal:
-        if value in (None, "", False):
-            return default
-        try:
-            return Decimal(str(value))
-        except (InvalidOperation, ValueError, TypeError):
-            return default
+# ---- Manage Invoices -------------------------------------------------------
+@app.get("/api/invoices")
+@require_login_api
+def api_invoices():
+    """Every invoice, newest first, with the choices the form offers."""
+    rows = [_invoice_json(r) for r in get_app_db().execute("SELECT * FROM invoices ORDER BY id DESC")]
 
-    items: list[dict[str, Any]] = []
-    computed_total = Decimal("0")
-    for row in payload.get("items") or []:
-        if not isinstance(row, dict):
-            continue
-        amount_decimal = _as_decimal(row.get("amount"))
-        computed_total += amount_decimal
-        cleaned = {
-            "sn": str(row.get("sn") or "").strip()[:40],
-            "item": str(row.get("item") or "").strip()[:160],
-            "description": str(row.get("description") or "").strip()[:600],
-            "amount": str(amount_decimal.quantize(two_places)),
-        }
-        if any(cleaned.values()):
-            items.append(cleaned)
-    invoice_data["items"] = items
+    def known(kind: str) -> list:
+        """People from earlier invoices, latest details first, one per name."""
+        seen: Dict[str, Dict[str, str]] = {}
+        for r in rows:
+            if not r["older"]:
+                seen.setdefault(r[kind]["name"].casefold(), r[kind])
+        return sorted(seen.values(), key=lambda p: p["name"].casefold())
 
-    requested_total = _as_decimal(payload.get("total"), computed_total if items else Decimal("0"))
-    if items and requested_total == Decimal("0") and computed_total > Decimal("0"):
-        requested_total = computed_total
-    invoice_data["total"] = str(requested_total.quantize(two_places))
+    return jsonify({
+        "ok": True, "invoices": rows, "currency": inv.CURRENCY,
+        "modes": [{"name": name, "fields": [{"key": k, "label": label} for k, label in fields]}
+                  for name, fields in inv.MODES.items()],
+        "signatories": known("signatory"), "clients": known("client"),
+    })
 
-    conn = get_app_db()
-    user_id = g.current_user["id"] if g.get("current_user") else None
-    pdf_bytes: Optional[bytes] = None
-    final_number: Optional[str] = None
-    primary_path: Optional[Path] = None
-    case_copy_path: Optional[Path] = None
-    relative_path = ""
-    auto_assigned = False
 
-    try:
-        with conn:
-            if requested_number:
-                final_number = requested_number
-                existing = conn.execute(
-                    "SELECT 1 FROM invoices WHERE invoice_number = ?",
-                    (final_number,),
-                ).fetchone()
-                if existing:
-                    raise InvoiceNumberConflict
-            else:
-                final_number = _reserve_invoice_number(conn)
-                auto_assigned = True
+@app.post("/api/invoices/<int:invoice_id>")
+@require_login_api
+def api_invoice_update(invoice_id: int):
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "msg": "Invalid invoice payload."}), 400
 
-            invoice_data["invoice_number"] = final_number
+    def update(conn):
+        row = _invoice_row(conn, invoice_id)
+        data = inv.clean_invoice(payload)
+        case = _invoice_case(payload)
+        data.update(invoice_number=row["invoice_number"], case_year=case[0], case_month=case[1], case_name=case[2])
+        conn.execute(
+            "UPDATE invoices SET payload_json = ?, case_year = ?, case_month = ?, case_name = ? WHERE id = ?",
+            (json.dumps(data, ensure_ascii=False), case[0] or None, case[1] or None, case[2] or None, invoice_id))
+        _save_invoice_file(conn, invoice_id, before=row)
+        return jsonify({"ok": True})
 
-            try:
-                pdf_buffer, _ = generate_invoice_pdf(invoice_data)
-            except RuntimeError as exc:
-                raise RuntimeError(str(exc)) from exc
-            except Exception as exc:
-                log.error("Failed to render invoice PDF: %s", exc, exc_info=True)
-                raise InvoiceStorageError("Failed to render the invoice PDF.") from exc
+    return _invoice_write(update)
 
-            pdf_bytes = pdf_buffer.getvalue()
-            primary_path, case_copy_path = _invoice_target_path(
-                final_number, case_year, case_month, case_name
-            )
-            try:
-                primary_path.write_bytes(pdf_bytes)
-                if case_copy_path:
-                    case_copy_path.write_bytes(pdf_bytes)
-            except OSError as exc:
-                with suppress(FileNotFoundError):
-                    primary_path.unlink()
-                if case_copy_path:
-                    with suppress(FileNotFoundError):
-                        case_copy_path.unlink()
-                log.error("Unable to write invoice PDF: %s", exc, exc_info=True)
-                raise InvoiceStorageError("Unable to write the invoice PDF to storage.") from exc
 
-            try:
-                relative_path = (
-                    str(primary_path.relative_to(FS_ROOT))
-                    if FS_ROOT
-                    else str(primary_path)
-                )
-            except Exception:
-                relative_path = str(primary_path)
-
-            payload_for_record = dict(invoice_data)
-            payload_for_record.update(
-                {
-                    "case_year": case_year,
-                    "case_month": case_month,
-                    "case_name": case_name,
-                }
-            )
-            payload_json = json.dumps(payload_for_record, ensure_ascii=False)
-
-            try:
-                _insert_invoice_row(
-                    conn,
-                    final_number,
-                    case_year,
-                    case_month,
-                    case_name,
-                    relative_path,
-                    payload_json,
-                    user_id,
-                )
-            except InvoiceNumberConflict:
-                with suppress(FileNotFoundError):
-                    primary_path.unlink()
-                if case_copy_path:
-                    with suppress(FileNotFoundError):
-                        case_copy_path.unlink()
-                raise
-
-            if not auto_assigned:
-                used_int = _parse_invoice_number(final_number)
-                _ensure_counter_after_use(conn, used_int)
-    except InvoiceNumberConflict:
-        return jsonify({"ok": False, "msg": "Invoice number already exists."}), 409
-    except RuntimeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 503
-    except InvoiceStorageError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 500
-    except Exception as exc:  # pragma: no cover - defensive
-        log.error("Failed to save invoice: %s", exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Failed to save the invoice."}), 500
-
-    if pdf_bytes is None or primary_path is None or final_number is None:
-        return jsonify({"ok": False, "msg": "Invoice could not be generated."}), 500
-
-    response = send_file(
-        BytesIO(pdf_bytes),
-        mimetype="application/pdf",
-        as_attachment=True,
-        download_name=primary_path.name,
-    )
-    response.headers["X-Invoice-Number"] = final_number
-    if relative_path:
-        response.headers["X-Invoice-Path"] = relative_path
-    return response
+@app.get("/api/invoices/<int:invoice_id>/pdf")
+@require_login_api
+def api_invoice_pdf(invoice_id: int):
+    """The stored PDF, or a fresh drawing if the file is no longer there."""
+    row = get_app_db().execute("SELECT * FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+    if not row:
+        return jsonify({"ok": False, "msg": "Invoice not found."}), 404
+    path = None
+    if FS_ROOT and row["file_path"]:
+        with suppress(ValueError):
+            path = _safe_path(FS_ROOT / row["file_path"], FS_ROOT)
+    source = path if path and path.is_file() else BytesIO(_render_invoice(inv.load_payload(row)))
+    return send_file(source, mimetype="application/pdf", as_attachment=request.args.get("download") == "1",
+                     download_name=Path(row["file_path"]).name or f"Invoice_{invoice_id}.pdf")
 
 
 # ---- GET /api/invoices/next-number — suggest next sequential number ------
