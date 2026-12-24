@@ -167,12 +167,12 @@ A secondary but fully featured module: a calendar and per-case event tracker —
   Reference files keep original names with case suffix.
 
 ### Invoicing
-- Full PDF invoice generator using **ReportLab**.  
-- Accessible both globally and per-case.  
-- Dual save: global `Invoices/` archive and per-case folder.  
-- Context-aware UI disables irrelevant controls until a case is selected.
+- The invoice is typed straight onto a page that looks like the printed one, on your letterhead if you pick one.  
+- Payment details follow the mode of payment: bank and UTR for RTGS, transaction ID for UPI, number and date for a cheque, nothing extra for cash.  
+- **Past Invoices** finds, previews, downloads and edits every invoice.  
+- Accessible both globally and per-case, and saved to both: the global `Invoices/` archive and the case's own folder.  
 
-![Invoice Demo](https://raw.githubusercontent.com/LORDINFINITY12/Case-Organizer_V3/4a578a2495b1cf28401fe3ca64c637b04afa63bf/static/img/Invoice-Demo.png)
+![Invoice typed onto the page, with payment details and notes](static/img/screenshots/invoice.png)
 
 ### Internal Messaging
 - Built-in mailbox for users to send, receive, and read messages.  
