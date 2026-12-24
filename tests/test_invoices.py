@@ -203,9 +203,11 @@ class TestChanges:
         assert auth_client.get("/api/invoices/99/pdf").status_code == 404
 
     def test_renaming_the_case_keeps_the_link(self, admin_client, fs):
-        iid, _ = _create(admin_client, **CASE)
+        # The name as the folder listing gives it: Windows drops a final dot.
+        folder = next((fs / "2026/Nov").iterdir())
+        iid, _ = _create(admin_client, **{**CASE, "case_name": folder.name})
         r = admin_client.post("/api/rename-case", headers=CSRF, json={
-            "path": str(fs / "2026/Nov/A v. B & Ors."), "new_name": "A v. C"})
+            "path": str(folder), "new_name": "A v. C"})
         assert r.status_code == 200
         assert _get(admin_client, iid)["case_name"] == "A v. C"
 
