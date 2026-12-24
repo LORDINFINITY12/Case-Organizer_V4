@@ -1486,6 +1486,18 @@ function convertSelectToLLD(sel) {
     configurable: true,
   });
 
+  // The browser cannot point at a hidden <select>, so a required one would block
+  // its form without saying why. Say it here instead.
+  if (sel.required && sel.form) {
+    sel.required = false;
+    sel.form.addEventListener('submit', (e) => {
+      if (sel.value) return;
+      e.preventDefault();
+      trigger.focus();
+      alert(`${sel.options[0]?.textContent || 'Choose an option'}.`);
+    });
+  }
+
   // Initial sync
   syncTriggerText();
   syncDisabled();
@@ -5558,6 +5570,11 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   autoDismissFlashes(3000);
+
+  // Dropdowns written into the page itself (home search, Settings, New Message)
+  // get the same component as the forms built here.
+  document.querySelectorAll('#adv-form, .settings-card, .compose-card')
+    .forEach(convertAllSelectsToLLD);
 
   // Theme (attribute is bootstrapped inline in <head>; this just syncs UI + listeners)
   initTheme();

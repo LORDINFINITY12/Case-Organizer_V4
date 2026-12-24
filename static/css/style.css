@@ -928,8 +928,7 @@ input, select, textarea {
 .settings-card label {
     font-weight: 600;
 }
-.settings-card input,
-.settings-card select {
+.settings-card input {
     padding: 10px 12px;
     border-radius: 12px;
     border: 1px solid var(--input-border, #e6e8ef);
@@ -957,8 +956,8 @@ input, select, textarea {
     min-width: 220px;
     flex: 1 1 auto;
 }
-.settings-inline-form select {
-    min-width: 140px;
+.settings-inline-form .ll-dropdown {
+    min-width: 150px;
 }
 .settings-inline-form button {
     flex: 0 0 auto;
@@ -1411,16 +1410,14 @@ body textarea {
     border-radius: var(--control-radius) !important;
     box-shadow: none !important;
 }
-.adv-form input,
-.adv-form select {
+.adv-form input {
     padding: 10px 12px;
     border: 1px solid var(--input-border, #e6e8ef) !important;
     border-radius: var(--control-radius) !important;
     background: var(--input-bg) !important;
     color: var(--text) !important;
 }
-:root[data-theme="dark"] .adv-form input,
-:root[data-theme="dark"] .adv-form select {
+:root[data-theme="dark"] .adv-form input {
     border-color: var(--input-border, #293241) !important;
 }
 
@@ -2066,7 +2063,6 @@ input[type="number"].year-input {
 .compose-card label {
     font-weight: 600;
 }
-.compose-card select,
 .compose-card input,
 .compose-card textarea {
     padding: 10px 12px;
@@ -2224,7 +2220,8 @@ input[type="number"].year-input {
 
 .adv-form {
     display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
+    /* Month needs less room than "Case Category", which must not wrap. */
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 0.8fr) minmax(0, 1.25fr) repeat(3, minmax(0, 1fr));
     gap: 10px;
     margin-top: 10px;
     align-items: center;
@@ -3298,6 +3295,36 @@ input[type="number"].year-input {
   box-sizing: border-box;
 }
 .ll-dropdown-trigger.placeholder { color: var(--muted, #6b7280); }
+/* Sitting among plain inputs, a dropdown takes their fill. */
+.adv-form .ll-dropdown-trigger,
+.settings-card .ll-dropdown-trigger,
+.compose-card .ll-dropdown-trigger {
+  background: var(--input-bg);
+  border-color: var(--input-border, #e6e8ef);
+}
+.adv-form .ll-dropdown-trigger {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The year list opens from a button; it gets the same box and arrow. */
+.yd-trigger {
+  position: relative;
+  padding: 10px 32px 10px 12px;
+  font: inherit;
+  text-align: left;
+}
+.yd-trigger::after {
+  content: '';
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 5px solid var(--muted, #6b7280);
+  pointer-events: none;
+}
 .ll-dropdown-trigger::after {
   content: '';
   position: absolute;
@@ -4072,6 +4099,7 @@ input[type="number"].year-input {
     }
     /* A dropdown is a plain box, not a control, so once it is taller than its
        text the text has to be centred by hand or it sits near the top. */
+    .yd-trigger, .mc-subcat-placeholder { font-size: 16px; }
     .ll-dropdown-trigger {
         padding-top: 11px !important;
         padding-bottom: 11px !important;
@@ -5012,7 +5040,7 @@ input[type="number"].year-input {
         margin-bottom: 8px;
     }
     .settings-table .settings-inline-form input,
-    .settings-table .settings-inline-form select,
+    .settings-table .settings-inline-form .ll-dropdown,
     .settings-table .settings-inline-form button,
     .settings-table .settings-user-action button {
         width: 100%;

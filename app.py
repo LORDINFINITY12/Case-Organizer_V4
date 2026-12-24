@@ -5682,13 +5682,13 @@ _A4_PT = (595.276, 841.890)
 _A4_TOLERANCE_PT = 6.0
 
 
-def _assert_a4(page_w: float, page_h: float) -> None:
+def _assert_a4(page_w: float, page_h: float, what: str = "The notice") -> None:
     """Raise ValueError unless the page is A4 portrait within tolerance.
 
     The letterhead is measured against A4 and stamped at its native size, so
     anything else puts the artwork off the top edge and drags the recipient
     block with it.  Refusing here gives the user an actionable message instead
-    of a silently cut-off notice.
+    of a silently cut-off document.  *what* names it in that message.
     """
     exp_w, exp_h = _A4_PT
     if (abs(page_w - exp_w) <= _A4_TOLERANCE_PT
@@ -5697,13 +5697,49 @@ def _assert_a4(page_w: float, page_h: float) -> None:
     got = f"{page_w / _PT_PER_MM:.0f} x {page_h / _PT_PER_MM:.0f} mm"
     if abs(page_w - exp_h) <= _A4_TOLERANCE_PT and abs(page_h - exp_w) <= _A4_TOLERANCE_PT:
         raise ValueError(
-            "The notice is in landscape. Export it as A4 portrait (210 x 297 mm) "
+            f"{what} is in landscape. Export it as A4 portrait (210 x 297 mm) "
             "and upload again."
         )
     raise ValueError(
-        f"The notice must be A4 portrait (210 x 297 mm); this PDF is {got}. "
+        f"{what} must be A4 portrait (210 x 297 mm); it is {got}. "
         "In Word set Layout \u2192 Size \u2192 A4 before exporting."
     )
+
+
+def _a4_document(pdf_bytes: bytes) -> bytes:
+    """Return the PDF ready for a letterhead, or raise ValueError.
+
+    Every page must be A4 portrait as it is *seen*.  A scanner often stores the
+    page sideways with a "turn it" flag; the letterhead would then be printed
+    sideways too, so the turn is applied to the page itself first.
+    """
+    from pypdf import PdfReader, PdfWriter
+
+    try:
+        reader = PdfReader(BytesIO(pdf_bytes))
+        count = len(reader.pages)
+    except Exception as exc:
+        raise ValueError("The PDF could not be read. It may be damaged or password protected.") from exc
+    if not count:
+        raise ValueError("The uploaded PDF has no pages.")
+
+    turned = False
+    for number, page in enumerate(reader.pages, start=1):
+        w, h = float(page.mediabox.width), float(page.mediabox.height)
+        if page.rotation % 180:
+            w, h = h, w
+        _assert_a4(w, h, "The document" if count == 1 else f"Page {number}")
+        turned = turned or bool(page.rotation % 360)
+    if not turned:
+        return pdf_bytes
+
+    writer = PdfWriter(clone_from=reader)
+    for page in writer.pages:
+        if page.rotation % 360:
+            page.transfer_rotation_to_content()
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 def _ln_font_size(value: Any) -> int:
@@ -7876,6 +7912,11 @@ def letterhead_stamp():
     f.stream.seek(0)
     if not uploaded_bytes:
         return jsonify({"ok": False, "msg": "The uploaded PDF is empty."}), 400
+
+    try:
+        uploaded_bytes = _a4_document(uploaded_bytes)
+    except ValueError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 400
 
     letterhead_id = request.form.get("letterhead_id") or None
     letterhead_path = _resolve_letterhead_path(letterhead_id)

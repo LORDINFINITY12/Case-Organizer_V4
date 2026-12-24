@@ -231,6 +231,42 @@ class TestLetterheadStamp:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize("size, says", [
+        ((612, 792), "must be A4 portrait"),        # US Letter
+        ((841.89, 595.28), "landscape"),
+        ((595.28, 1008), "must be A4 portrait"),    # Legal-length
+    ])
+    def test_rejects_pages_that_are_not_a4(self, auth_client, size, says):
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=(595.28, 841.89))
+        c.drawString(72, 500, "A4"); c.showPage()
+        c.setPageSize(size); c.drawString(72, 400, "not A4"); c.showPage()
+        c.save()
+        resp = self._post(auth_client, content=buf.getvalue())
+        assert resp.status_code == 400
+        msg = resp.get_json()["msg"]
+        assert msg.startswith("Page 2 ") and says in msg
+
+    def test_page_stored_sideways_is_stood_up(self, auth_client):
+        """A scan saved sideways with a "turn it" flag looks like A4 portrait."""
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject, NumberObject
+        w = PdfWriter()
+        w.add_blank_page(841.89, 595.28)[NameObject("/Rotate")] = NumberObject(90)
+        buf = io.BytesIO()
+        w.write(buf)
+        resp = self._post(auth_client, content=buf.getvalue())
+        assert resp.status_code == 200
+        page = PdfReader(io.BytesIO(resp.get_data())).pages[0]
+        assert page.rotation % 360 == 0
+        assert round(float(page.mediabox.width)) == 595
+
+    def test_rejects_unreadable_pdf(self, auth_client):
+        resp = self._post(auth_client, content=b"%PDF-1.4 broken")
+        assert resp.status_code == 400
+        assert "could not be read" in resp.get_json()["msg"]
+
     def test_download_filename_is_sanitised(self, auth_client):
         resp = self._post(auth_client, filename="My Report (Final).pdf")
         assert resp.status_code == 200

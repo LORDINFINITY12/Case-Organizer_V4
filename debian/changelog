@@ -10,6 +10,10 @@ case-organizer (4.11) stable; urgency=medium
   * Legal Notices uses the app's own dropdowns, so the arrows match the rest of
     the app and sit evenly in the box. On phones, the text in every dropdown is
     now centred in the box instead of sitting near its top.
+  * The home page search, Settings and New Message use the same dropdowns too,
+    so every arrow in the app now looks and sits the same.
+  * The Letterhead page only accepts A4 portrait PDFs and names the page that is
+    not. Scans stored sideways are stood up before the letterhead goes on.
 
  -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 00:14:41 +0530
 
