@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from services import calendar_events as cal
+from services import court
 from services import invoices as inv
 
 BIN, VERSIONS = ".bin", ".versions"
@@ -447,6 +448,7 @@ class Op:
         if len(old) == 3:           # a case: its hearings and invoices follow
             cal.rename_case_events(self.conn, old[0], old[1], old[2], new[2])
             inv.rename_case(self.conn, old[0], old[1], old[2], new[2])
+            court.rename_case(self.conn, old[0], old[1], old[2], new[2])
 
     def add(self, staged: Path, b: Path) -> None:
         """Put a finished upload or copy in place."""
@@ -473,20 +475,22 @@ class Op:
         is_dir = path.is_dir()
         count, size = measure(path)
         hearings: List[Any] = []
+        filings: List[Any] = []
         if len(parts) == 3:
             self.needs_admin = True
             ids = [r["id"] for r in self.conn.execute(
                 "SELECT id FROM case_events WHERE case_year = ? AND case_month = ? AND case_name = ?", parts)]
             hearings = [cal.snapshot_event(self.conn, i) for i in ids]
             cal.delete_case_events(self.conn, *parts)
+            filings = court.take_out(self.conn, parts)
         token, dest = self._hidden(BIN, path.name)
         self._rename(path, dest)
         _rekey(self.conn, rel, self.rel(dest))
         self.conn.execute(
-            "INSERT INTO bin_items (token, name, rel, is_dir, files, size, deleted_by, hearings)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO bin_items (token, name, rel, is_dir, files, size, deleted_by, hearings, filings)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (token, path.name, rel, int(is_dir), count, size, self.uid,
-             json.dumps(hearings, ensure_ascii=False, default=str)))
+             json.dumps(hearings, ensure_ascii=False, default=str), json.dumps(filings, ensure_ascii=False)))
         return token
 
     def restore(self, token: str, dest: Path) -> None:
@@ -508,6 +512,7 @@ class Op:
             raise FilesError("The folder it was in is no longer there.", 409)
         self._rename(src, dest)
         _rekey(self.conn, self.rel(src), rel)
+        court.put_back(self.conn, json.loads(row["filings"] or "[]"), parts[:3])
         linked = []                 # hearings can point to each other, so links go in last
         for snap in json.loads(row["hearings"] or "[]"):
             event = snap["event"]
@@ -1285,12 +1290,13 @@ def search(conn, root: Path, user, text: str, limit: int = 300) -> Dict[str, Any
     return {"items": annotate(conn, user, items[:limit]), "more": len(items) > limit}
 
 
-def recent(conn, root: Path, user, limit: int = 100) -> List[Dict[str, Any]]:
+def recent(conn, root: Path, user, limit: int = 100, only: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """The newest files of every case, or of the one case *only*."""
     added = {r["rel"]: r["at"] for r in conn.execute(
         "SELECT rel, CAST(strftime('%s', added_at) AS INTEGER) at FROM file_meta")}
     base = root.resolve()
     files = []
-    for case in cases(root):
+    for case in [only.resolve()] if only else cases(root):
         for item in _tree(case):
             if item.parent == case and item.name == "Note.json":
                 continue

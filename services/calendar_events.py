@@ -37,6 +37,8 @@ from contextlib import suppress
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from services import court
+
 VALID_EVENT_TYPES = {"hearing", "filing", "appearance", "deadline", "task", "meeting"}
 VALID_STATUSES = {"pending", "done", "adjourned", "cancelled"}
 VALID_RECUR_FREQ = {"hourly", "daily", "weekly", "monthly", "yearly"}
@@ -69,6 +71,7 @@ _UPDATABLE_FIELDS = {
     "filed_on", "notes", "related_event_id",
     "all_day", "start_time", "end_time",
     "recur_freq", "recur_interval", "recur_until", "continuing",
+    "filing_id", "item_no", "court_room", "bench",
 }
 
 
@@ -152,7 +155,8 @@ def _attach_relations(
 ) -> List[Dict[str, Any]]:
     now = now or datetime.now()
     return [
-        _event_to_dict(r, _assignees_for(conn, r["id"]), _participants_for(conn, r["id"]), now)
+        {**_event_to_dict(r, _assignees_for(conn, r["id"]), _participants_for(conn, r["id"]), now),
+         "court": court.for_hearing(conn, r)}
         for r in rows
     ]
 
@@ -161,6 +165,7 @@ def _attach_dict(conn: sqlite3.Connection, d: Dict[str, Any]) -> Dict[str, Any]:
     """Attach assignees/participants to an already-built (occurrence/rollover) dict."""
     d["assignees"] = _assignees_for(conn, d["id"])
     d["participants"] = _participants_for(conn, d["id"])
+    d["court"] = court.for_hearing(conn, d)
     return d
 
 
@@ -366,6 +371,10 @@ def create_event(
     recur_interval: int = 1,
     recur_until: Optional[str] = None,
     continuing: bool = False,
+    filing_id: Optional[int] = None,
+    item_no: Optional[str] = None,
+    court_room: Optional[str] = None,
+    bench: Optional[str] = None,
     assignee_ids: Iterable[int] = (),
     participants: Iterable[Dict[str, Any]] = (),
 ) -> int:
@@ -386,14 +395,16 @@ def create_event(
             event_type, case_year, case_month, case_name, event_date,
             title, purpose, status, outcome, filed_on, related_event_id,
             notes, created_by, all_day, start_time, end_time,
-            recur_freq, recur_interval, recur_until, continuing
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            recur_freq, recur_interval, recur_until, continuing,
+            filing_id, item_no, court_room, bench
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             event_type, case_year, case_month, case_name, event_date,
             title, purpose, status, outcome, filed_on, related_event_id,
             notes, created_by, 1 if all_day else 0, start_time, end_time,
             recur_freq, int(recur_interval or 1), recur_until, 1 if continuing else 0,
+            filing_id, item_no, court_room, bench,
         ),
     )
     event_id = int(cur.lastrowid)
@@ -408,7 +419,7 @@ def get_event(conn: sqlite3.Connection, event_id: int) -> Optional[Dict[str, Any
     row = conn.execute("SELECT * FROM case_events WHERE id = ?", (event_id,)).fetchone()
     if row is None:
         return None
-    return _event_to_dict(row, _assignees_for(conn, event_id), _participants_for(conn, event_id))
+    return _attach_relations(conn, [row])[0]
 
 
 def update_event(conn: sqlite3.Connection, event_id: int, fields: Dict[str, Any]) -> bool:
@@ -438,6 +449,10 @@ def update_event(conn: sqlite3.Connection, event_id: int, fields: Dict[str, Any]
         (*updates.values(), event_id),
     )
     return cur.rowcount > 0
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
 # Child tables that hang off an event and are cascaded away with it.
@@ -482,7 +497,12 @@ def restore_event(conn: sqlite3.Connection, snap: Mapping[str, Any]) -> Optional
     if conn.execute("SELECT 1 FROM case_events WHERE id = ?", (event_id,)).fetchone():
         return event_id
 
-    cols = [c for c in ev.keys()]
+    # The snapshot has been to the browser and back: only real columns count.
+    ev = {k: v for k, v in ev.items() if k in _columns(conn, "case_events")}
+    if ev.get("filing_id") and not conn.execute(
+            "SELECT 1 FROM case_filings WHERE id = ?", (ev["filing_id"],)).fetchone():
+        ev["filing_id"] = None
+    cols = list(ev)
     conn.execute(
         f"INSERT INTO case_events ({', '.join(cols)}) "
         f"VALUES ({', '.join('?' for _ in cols)})",
@@ -492,7 +512,8 @@ def restore_event(conn: sqlite3.Connection, snap: Mapping[str, Any]) -> Optional
         if table not in _EVENT_CHILD_TABLES:
             continue
         for r in rows or []:
-            cols = list(r.keys())
+            r = {k: v for k, v in r.items() if k in _columns(conn, table)}
+            cols = list(r)
             with suppress(sqlite3.Error):
                 conn.execute(
                     f"INSERT INTO {table} ({', '.join(cols)}) "
@@ -742,6 +763,7 @@ def record_appearance(
     next_purpose: Optional[str] = None,
     assignee_ids: Iterable[int] = (),
     created_by: Optional[int] = None,
+    filing_id: Optional[int] = None,
 ) -> Dict[str, Optional[int]]:
     """The post-court composite: who appeared + outcome + the next date.
 
@@ -765,6 +787,7 @@ def record_appearance(
         status="done",
         created_by=created_by,
         participants=participants,
+        filing_id=filing_id,
     )
 
     next_hearing_id: Optional[int] = None
@@ -780,6 +803,7 @@ def record_appearance(
             purpose=next_purpose,
             created_by=created_by,
             assignee_ids=assignee_ids,
+            filing_id=filing_id,
         )
 
     if hearing_event_id is not None:

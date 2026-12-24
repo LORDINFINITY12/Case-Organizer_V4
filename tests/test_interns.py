@@ -225,8 +225,10 @@ class TestAccess:
 
 
 def test_schema_is_current(db):
+    from services.db import _SCHEMA_VERSION
+
     row = db.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
-    assert row["value"] == "13"
+    assert row["value"] == str(_SCHEMA_VERSION)
 
 
 @pytest.fixture()

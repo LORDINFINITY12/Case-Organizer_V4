@@ -14,7 +14,7 @@ from services.settings import settings_manager
 
 
 # Global schema version for the application database.
-_SCHEMA_VERSION = 13
+_SCHEMA_VERSION = 14
 
 # Reserved internal account used as the sender of automated notifications
 # (e.g. calendar reminder inbox messages posted from the scheduler thread).
@@ -102,6 +102,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if current_version < 13:
         _migrate_to_v13(conn)
         current_version = 13
+
+    if current_version < 14:
+        _migrate_to_v14(conn)
+        current_version = 14
 
     if current_version != _SCHEMA_VERSION:
         # Placeholder for future migrations.
@@ -963,6 +967,44 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '13') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+
+
+def _migrate_to_v14(conn: sqlite3.Connection) -> None:
+    """Court details (see services/court.py): filings, and which one a hearing is in."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS case_filings (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_year   TEXT NOT NULL,
+            case_month  TEXT NOT NULL,
+            case_name   TEXT NOT NULL,
+            title       TEXT NOT NULL DEFAULT '',
+            court       TEXT NOT NULL DEFAULT '',
+            diary_no    TEXT NOT NULL DEFAULT '',
+            case_no     TEXT NOT NULL DEFAULT '',
+            cnr         TEXT NOT NULL DEFAULT '',
+            bench       TEXT NOT NULL DEFAULT '',
+            created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_case_filings_case ON case_filings(case_year, case_month, case_name);
+        """
+    )
+    for table, column, kind in (
+        ("case_events", "filing_id", "INTEGER REFERENCES case_filings(id) ON DELETE SET NULL"),
+        ("case_events", "item_no", "TEXT"),
+        ("case_events", "court_room", "TEXT"),
+        ("case_events", "bench", "TEXT"),
+        ("bin_items", "filings", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if column not in {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_case_events_filing ON case_events(filing_id)")
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('schema_version', '14') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
 
