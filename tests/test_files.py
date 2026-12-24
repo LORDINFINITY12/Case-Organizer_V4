@@ -299,6 +299,76 @@ class TestUpload:
         undone(staff, root, before, r["op"])
 
 
+class TestSameFileAgain:
+    """A file downloaded from a case and uploaded again must be noticed."""
+
+    @pytest.fixture
+    def send(self, staff):
+        year, month, case = CASE.split("/")
+
+        def _send(name, body, status=200, **extra):
+            r = staff.post("/manage-case/upload", headers=CSRF, data={
+                "Year": year, "Month": month, "Case Name": case, "Domain": "Criminal",
+                "Subcategory": "Anticipatory Bail", **extra,
+                "file": [(io.BytesIO(b), n) for n, b in ([(name, body)] if isinstance(name, str) else name)]})
+            assert r.status_code == status, r.get_json()
+            return r.get_json()
+        return _send
+
+    @pytest.fixture
+    def names(self, root):
+        return lambda: sorted(p.name for p in (root / BAIL).iterdir() if p.is_file())
+
+    @pytest.fixture
+    def old(self, root):
+        case = CASE.split("/")[-1]
+        path = root / BAIL / f"Reply_To_Notice - {case}.pdf"
+        path.write_bytes(PDF)
+        return path
+
+    def test_identical_file(self, send, names, old):
+        for name in (old.name, old.name.replace(".pdf", " (1).pdf"), "Something else.pdf"):
+            assert send(name, PDF, 409)["twins"] == [old.name]
+            assert send(name, PDF, same="skip")["saved_as"] == []
+            assert names() == [old.name]
+        assert len(send(old.name, PDF, same="both")["saved_as"]) == 1
+        assert names() == sorted([old.name, old.name.replace(".pdf", " (1).pdf")])
+
+    def test_changed_file_becomes_a_version(self, staff, send, names, old):
+        changed = PDF + b" "
+        for name in (old.name, old.name.replace(" ", "_"), old.name.replace(".pdf", " (1).pdf"), "reply to notice.pdf"):
+            assert [c["name"] for c in send(name, changed, 409)["conflicts"]] == [old.name]
+        send(old.name, changed, choice="version")
+        assert names() == [old.name] and old.read_bytes() == changed
+        assert len(get(staff, "versions", rel=f"{BAIL}/{old.name}")["versions"]) == 2
+
+    def test_case_name_only_once(self, send, names):
+        case = CASE.split("/")[-1]
+        send(f"Order - {case}.pdf", PDF)
+        assert names() == ["Order_-_Alpha_v._Beta__Ors.pdf"]
+        assert send(names()[0], PDF + b"2", 409)["conflicts"][0]["name"] == names()[0]
+        send(names()[0], PDF + b"2", choice="both")
+        assert names()[0] == "Order_-_Alpha_v._Beta__Ors (1).pdf"
+
+    def test_hindi_names_stay_apart(self, send, names):
+        send("नोटिस.pdf", PDF)
+        send("आदेश.pdf", PDF + b"2")
+        assert len(names()) == 2 and any(n.startswith("नोटिस") for n in names())
+
+    def test_two_in_one_upload_are_both_kept(self, send, names):
+        send([("a.pdf", PDF), ("b.pdf", PDF + b"2")], None, **{"Main Type": "Orders"})
+        assert len(names()) == 2
+
+    def test_into_a_final_folder(self, staff, root):
+        same = (root / PETITION).read_bytes()
+        r = staff.post("/api/files/upload", headers=CSRF, data={
+            "rel": PLEADINGS, "name": "copy.pdf", "file": (io.BytesIO(same), "copy.pdf")})
+        assert r.status_code == 409 and r.get_json()["twins"] == [PETITION.split("/")[-1]]
+        r = staff.post("/api/files/upload", headers=CSRF, data={
+            "rel": PLEADINGS, "name": "copy.pdf", "choice": "both", "file": (io.BytesIO(same), "copy.pdf")})
+        assert r.status_code == 200 and (root / PLEADINGS / "copy.pdf").is_file()
+
+
 class TestFolders:
     def test_standard_names_only_in_a_case_type(self, staff, root):
         post(staff, "new-folder", rel=BAIL, name="Research")
@@ -577,7 +647,7 @@ class TestUndo:
         post(staff, "undo", 409, op=op)
 
     def test_not_over_somebody_elses_change(self, staff, root):
-        op = send(staff, PLEADINGS, "draft.pdf")["op"]
+        op = send(staff, PLEADINGS, "draft.pdf", PDF + b"draft")["op"]
         (root / PLEADINGS / "draft.pdf").write_bytes(PDF + b"edited over the network drive")
         assert "changed" in post(staff, "undo", 409, op=op)["msg"]
         assert (root / PLEADINGS / "draft.pdf").is_file()

@@ -2285,6 +2285,16 @@ function openChoice(title, text, choices) {
   return openDialog({ title, body, actions: choices }).done;
 }
 
+/** The same name, or the very same file, is there already.  → version | both | skip | undefined */
+function askTaken(names, { version = true, same = false } = {}) {
+  const list = names.slice(0, 5).map((n) => `“${n}”`).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+  const text = `${list} ${names.length === 1 ? 'is' : 'are'} already in this folder${same ? ', exactly the same' : ''}.`;
+  const skip = { value: 'skip', label: 'Skip', cls: same ? 'btn-primary' : 'btn-ghost' };
+  const both = { value: 'both', label: 'Keep Both', cls: same || version ? 'btn-secondary' : 'btn-primary' };
+  return openChoice('Already There', text, same ? [skip, both]
+    : [version && { value: 'version', label: 'New Version', cls: 'btn-primary' }, both, skip].filter(Boolean));
+}
+
 function openRenamePrompt(currentName, { title = 'Rename Case', save = 'Rename', allowSame = false } = {}) {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
@@ -3978,9 +3988,11 @@ function manageCaseForm({ preset = null, files = [], onUploaded } = {}){
         groups.get(k).push(f);
       });
       const total = selectedFiles.reduce((n, f) => n + f.size, 0) || 1;
-      let sent = 0, op = '';
+      let sent = 0, op = '', choice = 'ask', same = '', stopped = false;
       data = { ok: true, saved_as: [], skipped: [] };
-      for (const [folder, group] of groups) {
+      const waiting = [...groups];
+      while (waiting.length && !stopped) {
+        const [folder, group] = waiting[0];
         const fd = new FormData();
         fd.set('Year', year);
         fd.set('Month', month);
@@ -3993,6 +4005,8 @@ function manageCaseForm({ preset = null, files = [], onUploaded } = {}){
         fd.set('Main Type', ($('#main-type')?.value || '').trim());
         fd.set('Date', $('#mc-date')?.value || '');
         fd.set('op', op);
+        fd.set('choice', choice);
+        fd.set('same', same);
         group.forEach(f => fd.append('file', f));
         const size = group.reduce((n, f) => n + f.size, 0);
         const show = (frac) => progress.set((sent + frac * size) / total);
@@ -4000,6 +4014,16 @@ function manageCaseForm({ preset = null, files = [], onUploaded } = {}){
         // them, keeping every request under Cloudflare's 100 MB body limit.
         await offloadLargeFiles(fd, 'file', group, (frac) => show(frac * 0.9));
         const r = await uploadWithProgress('/manage-case/upload', fd, (frac) => show(0.9 + frac * 0.1));
+        if (r.status === 409 && (r.data?.twins || r.data?.conflicts)) {
+          // Nothing was stored yet: ask, then send it again with the answer.
+          const { twins, conflicts } = r.data;
+          const answer = await (twins ? askTaken(twins, { same: true })
+            : askTaken(conflicts.map(c => c.name), { version: conflicts.every(c => !c.dir) }));
+          if (!answer && !ops.length) return;
+          if (!answer) stopped = true; else if (twins) same = answer; else choice = answer;
+          continue;
+        }
+        waiting.shift();
         sent += size;
         const got = r.data || {
           msg: (r.text || '').replace(/\s+/g, ' ').trim().slice(0, 220) || `Upload failed (HTTP ${r.status}).`,
@@ -4028,7 +4052,7 @@ function manageCaseForm({ preset = null, files = [], onUploaded } = {}){
       if (briefUpload) {
         alert(data.replaced ? 'Brief replaced.' : 'Brief uploaded.');
       } else {
-        alert('Saved:\n' + data.saved_as.join('\n') + (refused ? `\n\nNot accepted:\n${refused}` : ''));
+        alert((data.saved_as.length ? 'Saved:\n' + data.saved_as.join('\n') : 'Nothing was uploaded.') + (refused ? `\n\nNot accepted:\n${refused}` : ''));
       }
       selectedFiles = []; if (fileInput) fileInput.value = ''; renderSelected();
       if (briefUpload) refreshBrief();

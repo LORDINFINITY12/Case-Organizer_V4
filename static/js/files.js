@@ -135,13 +135,14 @@
   })();
   const saveHistory = () => sessionStorage.setItem(UNDO_KEY, JSON.stringify(history_));
   function did(op, text) {
-    for (const id of [].concat(op || [])) {
+    const ids = [].concat(op || []);
+    for (const id of ids) {
       if (!history_.undo.includes(id)) history_.undo.push(id);
     }
     history_.undo = history_.undo.slice(-100);
-    if (op) history_.redo = [];
+    if (ids.length) history_.redo = [];
     saveHistory();
-    if (text) toast(text, { undo: Boolean(op) });
+    if (text) toast(text, { undo: ids.length > 0 });
   }
   let undoing = false;
   async function undo(redo = false) {
@@ -877,13 +878,7 @@
 
   /** Same name already there: one answer for all of them. */
   function askClash(list, { version = true } = {}) {
-    const files = version && list.every((c) => !c.dir);
-    const names = list.slice(0, 5).map((c) => `“${nameOf(c.name)}”`).join(', ') + (list.length > 5 ? ` and ${list.length - 5} more` : '');
-    return openChoice('Already There', `${names} ${list.length === 1 ? 'is' : 'are'} already in this folder.`, [
-      files && { value: 'version', label: 'New Version', cls: 'btn-primary' },
-      { value: 'both', label: 'Keep Both', cls: files ? 'btn-secondary' : 'btn-primary' },
-      { value: 'skip', label: 'Skip', cls: 'btn-ghost' },
-    ].filter(Boolean));
+    return askTaken(list.map((c) => nameOf(c.name)), { version: version && list.every((c) => !c.dir) });
   }
 
   async function transfer(rels, dest, copy) {
@@ -1047,7 +1042,7 @@
         closeForm();
         loadOverview();
         await go({ path: folder || rel }, { keep: S.path === folder });
-        did(ops, `${many(count, 'file')} added to ${nameOf(folder || rel)}`);
+        did(ops, count ? `${many(count, 'file')} added to ${nameOf(folder || rel)}` : 'Nothing was added');
       },
     });
   }
@@ -1125,6 +1120,9 @@
       if (r.data.rel) job.batch.rels.push(r.data.rel);
     } else if (job.stop.signal.aborted) {
       job.state = 'stopped';
+    } else if (r.data?.twins) {
+      job.state = 'same';
+      [job.twin] = r.data.twins;
     } else {
       job.state = 'failed';
       job.why = r.data?.msg || (r.status ? `HTTP ${r.status}` : 'No connection');
@@ -1133,6 +1131,14 @@
     work();
     const b = job.batch;
     if (!jobs.some((j) => j.batch === b && ['waiting', 'sending'].includes(j.state))) {
+      const same = jobs.filter((j) => j.batch === b && j.state === 'same');
+      if (same.length) {
+        const keep = await askTaken(same.map((j) => j.twin), { same: true }) === 'both';
+        if (keep) same.forEach((j) => { j.state = 'waiting'; j.choice = 'both'; });
+        else same.forEach((j) => jobs.splice(jobs.indexOf(j), 1));
+        drawUploads();
+        if (keep) { work(); return; }
+      }
       if (b.done) {
         await refresh(S.view === 'folder' && S.path === b.rel ? b.rels.filter((x) => parentOf(x) === b.rel) : undefined);
         did(b.op, `${many(b.done, 'file')} added to ${nameOf(b.rel)}`);

@@ -485,23 +485,6 @@ def _folder_component(raw: str) -> str:
     )
 
 
-def resolve_unique_destination(directory: Path, desired_filename: str) -> Path:
-    """Return a non-colliding path in *directory*, appending _1, _2, … as needed.
-
-    Deliberately distinct from :func:`ensure_unique_path` — this one runs the
-    name through ``secure_filename`` first and suffixes with an underscore,
-    which is how every uploaded case file is named.  Keep them separate.
-    """
-    safe_name = secure_filename(desired_filename) or "upload.bin"
-    dest = directory / safe_name
-    final_dest = dest
-    counter = 1
-    while final_dest.exists():
-        final_dest = directory / f"{dest.stem}_{counter}{dest.suffix}"
-        counter += 1
-    return final_dest
-
-
 def ensure_unique_path(path: Path) -> Path:
     """Append ' (1)', ' (2)', … to *path* until it no longer collides on disk."""
     if not path.exists():
@@ -2328,11 +2311,6 @@ def manage_case_upload():
     if not cdir.exists():
         return jsonify({"ok": False, "msg": "Case directory does not exist. Create the case first."}), 400
 
-    # Helper: safe original base (without extension)
-    def safe_stem(filename: str) -> str:
-        base = Path(secure_filename(filename)).stem
-        return re.sub(r"\s+", " ", base).strip()
-
     files = [f for f in files if f and f.filename]
     kind = domain.lower()
 
@@ -2376,16 +2354,27 @@ def manage_case_upload():
     except ValueError:
         return jsonify({"ok": False, "msg": "Invalid subcategory/proceeding."}), 400
 
-    def filed_name(filename: str) -> str:
-        ext = case_files.extension(filename)
-        if own_folder:              # the title as typed, or the file's own name
-            return f"{main_type or safe_stem(filename)}.{ext}"
-        # - If subcategory is "Primary Documents" OR main_type is empty => keep original name, append " - {Case Name}"
-        # - Else => use the typed scheme "(DDMMYYYY) TYPE DOMAIN CaseName.ext"
-        if subcategory.lower() == "primary documents" or not main_type:
-            return f"{safe_stem(filename)} - {case_name}.{ext}"
-        return build_filename(dt, main_type, domain, case_name, ext)
+    # The file's own name stays, with the case's name after it.  A file that was
+    # downloaded from the case has that already and does not get it twice.
+    def has_case_name(stem: str) -> bool:
+        own = re.sub(r"\s*\(\d+\)$|_\d+$", "", stem)
+        return case_files.loose(own).endswith(f" - {case_files.loose(case_name)}")
 
+    def filed_name(filename: str) -> str:
+        stem, ext = Path(filename.replace("\\", "/")).stem.strip() or "file", case_files.extension(filename)
+        if own_folder:              # the title as typed, or the file's own name
+            return f"{main_type or stem}.{ext}"
+        if main_type and subcategory.lower() != "primary documents":
+            return build_filename(dt, main_type, domain, case_name, ext)
+        return f"{stem}.{ext}" if has_case_name(stem) else f"{stem} - {case_name}.{ext}"
+
+    def stored_name(name: str) -> str:
+        if not name.isascii():      # secure_filename would drop every Hindi letter
+            return case_files.clean_name(name).replace(" ", "_")
+        return secure_filename(name) or "upload.bin"
+
+    # What to do about a taken name, and about a file that is there already.
+    choice, same = _files_choice(form.get("choice")), form.get("same")
     saved_paths: List[str] = []
     ready: List[Tuple[Path, str]] = []
     skipped: List[Dict[str, str]] = []
@@ -2398,13 +2387,31 @@ def manage_case_upload():
         if not ready:
             return jsonify({"ok": False, "msg": skipped[0]["why"] if skipped else "No files provided.",
                             "skipped": skipped}), 400
+        placed: List[Tuple[Path, Path, str]] = []
+        twins, taken, used = [], [], set()
+        for tmp, name in ready:
+            twin = case_files.twin(target_dir, tmp)
+            if twin and same == "skip":
+                continue
+            target = case_files.namesake(target_dir, name) or target_dir / stored_name(name)
+            if twin and same != "both":
+                twins.append(twin.name)
+            elif not twin and choice == "ask" and target.exists():
+                taken.append({"name": target.name, "dir": target.is_dir()})
+            # Two files of one upload that get the same name are both kept.
+            placed.append((tmp, target, "both" if target in used else same if twin else choice))
+            used.add(target)
+        if twins or taken:
+            raise FilesError("Already in this folder: " + ", ".join(twins or [t["name"] for t in taken]), 409,
+                             **({"twins": twins} if twins else {"conflicts": taken}))
         with case_files.Op(get_app_db(), FS_ROOT, g.current_user, "Upload",
                            extend=form.get("op", type=int)) as op:
-            for tmp, name in ready:
-                case_files.put(op, tmp, resolve_unique_destination(target_dir, name), "both")
-                saved_paths.append(str(op.path(op.steps[-1]["p"])))
+            for tmp, target, how in placed:
+                rel = case_files.put(op, tmp, target, how)["rel"]
+                if rel:
+                    saved_paths.append(str(op.path(rel)))
     except FilesError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), exc.status
+        return jsonify({"ok": False, "msg": str(exc), **exc.extra}), exc.status
     except OSError as exc:
         log.error("Failed to save uploaded file: %s", exc, exc_info=True)
         return jsonify({"ok": False, "msg": "Failed to save the uploaded file."}), 500

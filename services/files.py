@@ -737,6 +737,40 @@ def _clash(target: Path, source_is_dir: bool, choice: str) -> str:
     return choice
 
 
+def loose(text: str) -> str:
+    """*text* without what filing changes: spaces, underscores, capitals and signs like &."""
+    return " ".join(re.sub(r"[^\w\s.-]", "", text).replace("_", " ").casefold().split()).strip(". ")
+
+
+def _loose_file(name: str) -> Tuple[str, str]:
+    stem, _, ext = name.rpartition(".")
+    return loose(stem), ext.casefold()
+
+
+def namesake(folder: Path, name: str) -> Optional[Path]:
+    """The file in *folder* that *name* is another writing of.
+
+    A browser adds (1) to a second download, so that is looked past as well.
+    """
+    if not folder.is_dir():
+        return None
+    there = {_loose_file(p.name): p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")}
+    return there.get(_loose_file(name)) or there.get(_loose_file(re.sub(r"\s*\(\d+\)(?=\.\w+$)", "", name)))
+
+
+def twin(folder: Path, tmp: Path) -> Optional[Path]:
+    """A file in *folder* with exactly the contents of *tmp*, whatever its name."""
+    if not folder.is_dir():
+        return None
+    size, mark = tmp.stat().st_size, None
+    for p in sorted(folder.iterdir()):
+        if p.is_file() and not p.is_symlink() and not p.name.startswith(".") and p.stat().st_size == size:
+            mark = mark or _digest(tmp)
+            if _digest(p) == mark:
+                return p
+    return None
+
+
 def transfer(conn, root: Path, user, rels: Sequence[str], dest_rel: str, *,
              copy: bool = False, choice: str = "ask") -> Dict[str, Any]:
     """Move or copy *rels* into a folder.  Nothing is ever written over."""
@@ -970,6 +1004,9 @@ def receive(conn, root: Path, user, save: Callable[[Path], Any], target: Path, *
         raise _taken(target)
     tmp = intake(root, save, target.name)
     try:
+        same = twin(target.parent, tmp) if choice == "ask" else None
+        if same:
+            raise FilesError(f"This file is already here as “{same.name}”.", 409, twins=[same.name])
         with Op(conn, root, user, kind, extend=extend) as op:
             result = put(op, tmp, target, choice)
         return {**result, "op": op.id}
