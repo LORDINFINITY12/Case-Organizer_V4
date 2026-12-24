@@ -115,13 +115,13 @@
         <div class="files-thead" id="files-thead"></div>
         <div class="files-body" id="files-body" tabindex="-1"></div>
         <div class="files-veil" id="files-veil" hidden></div>
+        <div class="files-toast" id="files-toast" role="status" aria-live="polite" hidden></div>
       </section>
 
       <aside class="files-info" id="files-info" hidden aria-label="Details"></aside>
 
       <button type="button" id="files-fab" class="files-fab" aria-label="New"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
       <div class="files-uploads" id="files-uploads" hidden></div>
-      <div class="files-toast" id="files-toast" role="status" aria-live="polite" hidden></div>
       <input type="file" id="files-pick" hidden multiple accept="{% for t in accepted %}.{{ t }}{{ ',' if not loop.last }}{% endfor %}" />
       <input type="file" id="files-pick-folder" hidden multiple webkitdirectory />
     </main>

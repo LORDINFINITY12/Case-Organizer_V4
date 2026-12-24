@@ -114,11 +114,14 @@
   const fa = (name) => `<i class="fa-solid ${name}" aria-hidden="true"></i>`;
 
   let toastTimer;
+  /** *text* may be [before, name, after]: only the name is cut short when there is no room. */
   function toast(text, { undo: canUndo = false, bad = false } = {}) {
     const t = by('files-toast');
     t.innerHTML = '';
-    const span = el('span');
-    span.textContent = text;
+    const named = Array.isArray(text);
+    const span = el('span', `files-toast-text${named ? ' has-name' : ''}`);
+    if (named) span.title = text.join('');
+    [].concat(text).forEach((part, i) => span.append(Object.assign(el(named && i === 1 ? 'b' : 'span'), { textContent: part })));
     t.append(span);
     if (canUndo) t.append(button('files-toast-btn', 'Undo', '', () => undo()));
     t.classList.toggle('is-bad', bad);
@@ -872,7 +875,7 @@
     try {
       const done = await post('rename', { rel: it.rel, name });
       await refresh([done.rel]);
-      did(done.op, `Renamed to ${name}`);
+      did(done.op, ['Renamed to ', name, '']);
     } catch (err) { fail(err); }
   }
 
@@ -888,7 +891,7 @@
         const done = await post('transfer', { rels, dest, copy, choice });
         const n = done.done.length;
         await refresh(S.path === dest ? done.done : undefined);
-        did(done.op, n ? `${many(n, 'item')} ${copy ? 'copied' : 'moved'} to ${nameOf(dest)}` : 'Nothing was changed');
+        did(done.op, n ? [`${many(n, 'item')} ${copy ? 'copied' : 'moved'} to `, nameOf(dest), ''] : 'Nothing was changed');
         return true;
       } catch (err) {
         if (!err.data?.conflicts) { fail(err); return false; }
@@ -940,7 +943,7 @@
     try {
       const done = await post('delete', { rels: its.map((i) => i.rel) });
       await refresh();
-      did(done.op, `${its.length === 1 ? its[0].name : many(its.length, 'item')} moved to the bin`);
+      did(done.op, ['', its.length === 1 ? its[0].name : many(its.length, 'item'), ' moved to the bin']);
     } catch (err) { fail(err); }
   }
 
@@ -991,7 +994,7 @@
       }
       const done = await post('new-folder', { rel: S.path, name });
       await refresh([done.rel]);
-      did(done.op, `Folder ${name} created`);
+      did(done.op, ['Folder ', name, ' created']);
     } catch (err) { fail(err); }
   }
 
@@ -1042,7 +1045,7 @@
         closeForm();
         loadOverview();
         await go({ path: folder || rel }, { keep: S.path === folder });
-        did(ops, count ? `${many(count, 'file')} added to ${nameOf(folder || rel)}` : 'Nothing was added');
+        did(ops, count ? [`${many(count, 'file')} added to `, nameOf(folder || rel), ''] : 'Nothing was added');
       },
     });
   }
@@ -1141,7 +1144,7 @@
       }
       if (b.done) {
         await refresh(S.view === 'folder' && S.path === b.rel ? b.rels.filter((x) => parentOf(x) === b.rel) : undefined);
-        did(b.op, `${many(b.done, 'file')} added to ${nameOf(b.rel)}`);
+        did(b.op, [`${many(b.done, 'file')} added to `, nameOf(b.rel), '']);
       }
       if (!jobs.some((j) => j.state !== 'done')) setTimeout(() => { if (!jobs.some((j) => j.state !== 'done')) closeUploads(); }, 2500);
     }
@@ -1416,7 +1419,7 @@
         const done = await post('combine', { rels: its.map((i) => i.rel), name: name.value, dest, numbers: nums.value, choice });
         dlg.close();
         await refresh(S.path === dest ? [done.rel] : undefined);
-        did(done.op, `${nameOf(done.rel)} made in ${nameOf(dest)}`);
+        did(done.op, ['', nameOf(done.rel), ` made in ${nameOf(dest)}`]);
       } catch (err) {
         btn.disabled = false;
         btn.textContent = 'Combine';
@@ -1473,7 +1476,7 @@
       try { done = await post('merge', { rel, name: target, stamp: plan.stamp }); } catch (err) { alert(err.message); return; }
       dlg.close();
       await refresh([done.rel]);
-      did(done.op, `Merged into ${target}`);
+      did(done.op, ['Merged into ', target, '']);
       if (!done.others.length) return;
       const next = await openChoice('Other Cases', `“${old}” is also in ${done.others.map((o) => `“${o.case}”`).join(', ')}.`,
         done.others.slice(0, 4).map((o, i) => ({ value: o.rel, label: `Open ${o.case}`, cls: i ? 'btn-secondary' : 'btn-primary' })));
