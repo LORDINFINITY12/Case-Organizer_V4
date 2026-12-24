@@ -314,6 +314,11 @@
         && !ev.completed_at && ev.status === 'pending') {
       html += btn('complete', 'fa-circle-check', 'Mark complete');
     }
+    if (ev.case_name) {
+      const folder = new URLSearchParams({ path: `${ev.case_year}/${ev.case_month}/${ev.case_name}` });
+      html += `<a class="btn-ghost cal-act" href="/files?${esc(folder.toString())}" title="Open in Files" ` +
+        'aria-label="Open in Files"><i class="fa-solid fa-folder"></i></a>';
+    }
     html += btn('edit', 'fa-pen', 'Edit');
     html += btn('del', 'fa-trash', 'Delete', true);
     return `<span class="cal-act-row">${html}</span>`;

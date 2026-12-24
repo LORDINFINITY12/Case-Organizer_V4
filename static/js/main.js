@@ -127,7 +127,7 @@ function todayIso() {
  * body has gone out, so uploads go through XHR and drive a determinate bar.
  * Resolves (never rejects) with { ok, status, data, text }.
  */
-function uploadWithProgress(url, formData, onProgress){
+function uploadWithProgress(url, formData, onProgress, signal){
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
@@ -156,6 +156,7 @@ function uploadWithProgress(url, formData, onProgress){
     xhr.addEventListener('load', finish);
     xhr.addEventListener('error', () => resolve({ ok: false, status: 0, data: null, text: '' }));
     xhr.addEventListener('abort', () => resolve({ ok: false, status: 0, data: null, text: '' }));
+    signal?.addEventListener('abort', () => xhr.abort());
     xhr.send(formData);
   });
 }
@@ -205,7 +206,7 @@ function _uploadId() {
  * Send one oversized file in slices. Resolves with the id the form should
  * reference. `onProgress` receives 0..1 across the whole file.
  */
-async function uploadInChunks(file, onProgress) {
+async function uploadInChunks(file, onProgress, signal) {
   const id = _uploadId();
   const total = Math.ceil(file.size / CHUNK_SIZE_BYTES);
   for (let i = 0; i < total; i++) {
@@ -217,7 +218,8 @@ async function uploadInChunks(file, onProgress) {
     fd.append('chunk', slice, file.name);
     const r = await uploadWithProgress('/api/upload/chunk', fd, (frac) => {
       if (typeof onProgress === 'function') onProgress((i + (frac || 0)) / total);
-    });
+    }, signal);
+    if (signal?.aborted) throw new Error('Cancelled');
     if (!r.ok || !(r.data && r.data.ok)) {
       throw new Error((r.data && r.data.msg) || `Chunk ${i + 1}/${total} failed (HTTP ${r.status})`);
     }
@@ -2106,7 +2108,7 @@ function closeDocViewer() {
   _docViewerReturnFocus = null;
 }
 
-function openDocViewer({ src, name, downloadHref, opener } = {}) {
+function openDocViewer({ src, name, downloadHref, opener, onStep } = {}) {
   const modal = document.getElementById('docViewer');
   if (!modal || !src) return;
   const body = document.getElementById('docViewerBody');
@@ -2122,11 +2124,23 @@ function openDocViewer({ src, name, downloadHref, opener } = {}) {
     frame.src = src;
     frame.title = name || 'Document';
     body.appendChild(frame);
-  } else if (['png', 'jpg', 'jpeg'].includes(ext)) {
+  } else if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) {
     const img = document.createElement('img');
     img.src = src;
     img.alt = name || '';
     body.appendChild(img);
+  } else if (['txt', 'json', 'csv'].includes(ext) && onStep !== undefined) {
+    const text = document.createElement('pre');
+    text.className = 'doc-viewer-text';
+    text.textContent = 'Loading…';
+    body.appendChild(text);
+    fetch(src).then((r) => r.text()).then((t) => { text.textContent = t; })
+      .catch(() => { text.textContent = 'This file could not be read.'; });
+  } else if (['mp4', 'm4v', 'mov', 'webm', 'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac', 'm4a'].includes(ext)) {
+    const media = document.createElement(['mp4', 'm4v', 'mov', 'webm'].includes(ext) ? 'video' : 'audio');
+    media.src = src;
+    media.controls = true;
+    body.appendChild(media);
   } else {
     const note = document.createElement('div');
     note.className = 'doc-viewer-note';
@@ -2146,9 +2160,22 @@ function openDocViewer({ src, name, downloadHref, opener } = {}) {
     document.getElementById('docViewerClose')?.addEventListener('click', closeDocViewer);
     // A click on the dimmed backdrop — not inside the window — closes it.
     modal.addEventListener('click', (e) => { if (e.target === modal) closeDocViewer(); });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDocViewer(); });
+    document.addEventListener('keydown', (e) => {
+      if (modal.hasAttribute('hidden')) return;
+      if (e.key === 'Escape') closeDocViewer();
+      const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (step && modal._onStep && !/^(AUDIO|VIDEO)$/.test(document.activeElement?.tagName)) modal._onStep(step);
+    });
+    document.getElementById('docViewerPrev')?.addEventListener('click', () => modal._onStep?.(-1));
+    document.getElementById('docViewerNext')?.addEventListener('click', () => modal._onStep?.(1));
     modal.dataset.bound = '1';
   }
+  // Moving to the file before or after it, where the opener has a list of them.
+  modal._onStep = onStep || null;
+  ['docViewerPrev', 'docViewerNext'].forEach((id) => {
+    const b = document.getElementById(id);
+    if (b) b.hidden = !onStep;
+  });
   _docViewerReturnFocus = opener || null;
   modal.removeAttribute('hidden');
   modal.setAttribute('aria-hidden', 'false');
@@ -2193,19 +2220,86 @@ function openConfirm(message, title = 'Confirm Delete') {
   });
 }
 
-function openRenamePrompt(currentName) {
+/**
+ * A window built from the app's own modal markup, so phones get the same sheet.
+ * *actions* are [{label, value, cls, disabled}]; `done` resolves with the value
+ * of the one pressed, or null when it is closed any other way.
+ */
+function openDialog({ title, body, actions = [], wide = false, cls = '' }) {
+  const modal = el('div', 'modal app-dialog');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-label', title);
+  const box = el('div', `modal-content ${wide ? 'is-wide' : ''} ${cls}`);
+  const head = el('div', 'modal-head');
+  const h = el('h3');
+  h.textContent = title;
+  const x = el('button', 'btn-ghost');
+  x.type = 'button';
+  x.textContent = '✕';
+  x.setAttribute('aria-label', 'Close');
+  head.append(h, x);
+  const main = el('div', 'app-dialog-body');
+  main.append(...[].concat(body));
+  const foot = el('div', 'modal-actions');
+  box.append(head, main);
+  if (actions.length) box.append(foot);
+  modal.append(box);
+
+  const back = document.activeElement;
+  let settle;
+  const done = new Promise((resolve) => { settle = resolve; });
+  const close = (value = null) => {
+    document.removeEventListener('keydown', onKey, true);
+    modal.remove();
+    back?.focus?.({ preventScroll: true });
+    settle(value);
+  };
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || document.querySelector('.app-dialog:last-of-type') !== modal) return;
+    if (document.querySelector('.ll-dropdown-panel.open, .search-dropdown-panel.open')) return;
+    e.stopPropagation();
+    close();
+  };
+  const buttons = actions.map((a) => {
+    const b = el('button', a.cls || 'btn-ghost');
+    b.type = 'button';
+    b.textContent = a.label;
+    b.disabled = Boolean(a.disabled);
+    b.addEventListener('click', () => (a.onClick ? a.onClick(b) : close(a.value)));
+    foot.append(b);
+    return b;
+  });
+  x.addEventListener('click', () => close());
+  modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', onKey, true);
+  document.body.append(modal);
+  (buttons.find((b) => b.classList.contains('btn-primary') && !b.disabled) || x).focus();
+  return { done, close, buttons, head: h, foot };
+}
+
+/** Ask one question with named answers; resolves with the value, or null. */
+function openChoice(title, text, choices) {
+  const body = el('p', 'app-dialog-text');
+  body.textContent = text;
+  return openDialog({ title, body, actions: choices }).done;
+}
+
+function openRenamePrompt(currentName, { title = 'Rename Case', save = 'Rename', allowSame = false } = {}) {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
     overlay.className = 'rename-overlay';
     const dialog = document.createElement('div');
     dialog.className = 'rename-dialog';
     dialog.innerHTML = `
-      <h3>Rename Case</h3>
+      <h3></h3>
       <input type="text" class="rename-input" spellcheck="false" />
       <div class="rename-actions">
         <button type="button" class="btn-ghost rename-cancel">Cancel</button>
-        <button type="button" class="btn-primary rename-save">Rename</button>
+        <button type="button" class="btn-primary rename-save"></button>
       </div>`;
+    dialog.querySelector('h3').textContent = title;
+    dialog.querySelector('.rename-save').textContent = save;
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
 
@@ -2214,7 +2308,9 @@ function openRenamePrompt(currentName) {
     requestAnimationFrame(() => {
       overlay.classList.add('visible');
       input.focus();
-      input.select();
+      // A file's extension stays, so typing replaces only the name.
+      const dot = /\.[A-Za-z0-9]{1,5}$/.exec(input.value);
+      input.setSelectionRange(0, dot ? dot.index : input.value.length);
     });
 
     const close = (val) => {
@@ -2227,7 +2323,7 @@ function openRenamePrompt(currentName) {
     dialog.querySelector('.rename-cancel').addEventListener('click', () => close(null));
     dialog.querySelector('.rename-save').addEventListener('click', () => {
       const v = input.value.trim();
-      close(v && v !== currentName ? v : null);
+      close(v && (allowSame || v !== currentName) ? v : null);
     });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); dialog.querySelector('.rename-save').click(); }
@@ -2596,6 +2692,15 @@ function renderCaseResults(list, query) {
     });
     menu.appendChild(manageOpt);
 
+    const filesOpt = document.createElement('button');
+    filesOpt.type = 'button';
+    filesOpt.innerHTML = `<i class="fa-solid fa-folder"></i> Open in Files`;
+    filesOpt.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.location.href = `/files?${new URLSearchParams({ path: `${rec.year}/${rec.month}/${rec.case}` })}`;
+    });
+    menu.appendChild(filesOpt);
+
     if (CASEORG_IS_ADMIN) {
       const renameOpt = document.createElement('button');
       renameOpt.type = 'button';
@@ -2632,7 +2737,7 @@ function renderCaseResults(list, query) {
       deleteOpt.addEventListener('click', async (e) => {
         e.stopPropagation();
         menu.classList.remove('open');
-        const ok = await openConfirm(`Delete entire case folder "${escapeHtml(rec.case)}"? This will remove ALL files inside.`);
+        const ok = await openConfirm(`Delete “${rec.case}”? The case, its files and its hearings go to the bin.`);
         if (!ok) return;
         try {
           const resp = await fetch('/api/delete-item', {
@@ -2763,7 +2868,9 @@ async function showDirLevel(relPath) {
         del.innerHTML = `<i class="fa-solid fa-trash" aria-hidden="true"></i><span class="sr-only">Delete</span>`;
         del.addEventListener('click', async (e) => {
           e.stopPropagation();
-          const ok = await openConfirm(`Delete folder "${escapeHtml(dirName)}" and ALL its contents?`);
+          const ok = await openConfirm(/^\d{4}\//.test(dirRelPath)
+            ? `Delete “${dirName}”? It goes to the bin with everything in it.`
+            : `Delete folder “${dirName}” and ALL its contents? This cannot be undone.`);
           if (!ok) return;
           try {
             const r = await fetch('/api/delete-item', {
@@ -2814,7 +2921,10 @@ function setActive(card, others){
   others.forEach(c => { c.classList.remove('active'); c.setAttribute('aria-pressed','false'); });
 }
 
-function createCaseForm(){
+/* Both forms fill #form-host.  The home page opens them from its cards; the
+   Files page opens them in a window, with what the open folder already says
+   filled in, and is told when they are done instead of an alert. */
+function createCaseForm({ date, onCreated } = {}){
   const host = $('#form-host');
   if (!host) return;
   host.innerHTML = '';
@@ -2879,7 +2989,7 @@ function createCaseForm(){
   host.append(wrap);
 
   // defaults
-  initIndianDateField('cc-date', todayIso());
+  initIndianDateField('cc-date', date || todayIso());
 
   // ---- Optional brief, attached now and filed once the case exists ----
   let ccBrief = null;
@@ -3020,7 +3130,7 @@ function createCaseForm(){
     const r = await fetch('/create-case', { method: 'POST', headers: { 'X-CSRF-Token': _csrfToken() }, body: fd });
     const data = await r.json().catch(()=>({ok:false,msg:'Bad JSON'}));
     if (!data.ok) { alert('Error: ' + (data.msg || 'Failed')); return; }
-    if (!ccBrief) { alert('Case created at: ' + data.path); return; }
+    if (!ccBrief) { if (onCreated) onCreated(data, ''); else alert('Case created at: ' + data.path); return; }
 
     // The case exists now; file the attached brief into it exactly as
     // Manage Case -> Brief does. A failure here does not undo the case.
@@ -3046,16 +3156,94 @@ function createCaseForm(){
       msg = `The brief could not be attached: ${err.message || err}.\n` +
             'Attach it from Manage Case → File Category → Brief.';
     }
-    alert('Case created at: ' + data.path + '\n\n' + msg);
+    if (onCreated) onCreated(data, msg); else alert('Case created at: ' + data.path + '\n\n' + msg);
   });
 }
 
+// ---------- Folder names that mean the same thing ----------
+// The case may already have "Transfer Petitions" when "Transfer Petition
+// (Civil)" is chosen.  The app asks; it never decides, because the same old
+// name can stand for either of two correct ones.
+
+/** A name as the server makes it a folder ("Judgments/Orders" is one folder). */
+const folderName = (name) => String(name || '').replace(/\s*[\\/]+\s*/g, ' - ').trim();
+
+const KNOWN_FOLDERS = new Set();
+for (const branch of ['Civil', 'Criminal', 'Commercial']) {
+  for (const list of [primarySubcats(branch, 'Petitioner'), primarySubcats(branch, 'Respondent'), MISC_SUBCATS[branch] || []]) {
+    list.forEach((g) => g.items.forEach((it) => KNOWN_FOLDERS.add(folderName(it))));
+  }
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': _csrfToken() },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({ ok: false, msg: `HTTP ${r.status}` }));
+  if (r.ok && data.ok) return data;
+  const err = new Error(data.msg || `HTTP ${r.status}`);
+  err.data = data;
+  err.status = r.status;
+  throw err;
+}
+
+/**
+ * Before *name* is made in case folder *rel*: is it there under another spelling?
+ * Resolves with the name to file under and any rename done, or null to stop.
+ */
+async function settleFolderName(rel, name) {
+  const wanted = folderName(name);
+  const { names } = await postJson('/api/files/close-names', { rel, name: wanted });
+  const near = names.filter((n) => !KNOWN_FOLDERS.has(n));
+  if (!near.length) return { name: wanted };
+  const list = near.map((n) => `“${n}”`).join(' and ');
+  const choices = near.map((n, i) => ({
+    value: { old: n },
+    cls: i ? 'btn-secondary' : 'btn-primary',
+    label: CASEORG_IS_ADMIN
+      ? (near.length > 1 ? `Rename “${n}”` : 'Rename and Upload')
+      : `Use “${n}”`,
+  }));
+  choices.push({ value: { both: true }, cls: 'btn-ghost', label: 'Keep Both' });
+  const picked = await openChoice('Similar Folder',
+    `This case already has ${list}. ` + (CASEORG_IS_ADMIN
+      ? `Rename it to “${wanted}”?`
+      : `Add to it, or make “${wanted}” as well?`), choices);
+  if (!picked) return null;
+  if (picked.both) return { name: wanted };
+  if (!CASEORG_IS_ADMIN) return { name: picked.old };
+  const done = await postJson('/api/files/rename', { rel: `${rel}/${picked.old}`, name: wanted });
+  return { name: wanted, op: done.op };
+}
+
+// What a case folder takes.  The server checks again, and checks the contents.
+const CASE_FILE_TYPES = ['pdf', 'doc', 'docx', 'odt', 'rtf', 'txt', 'json', 'csv', 'xls', 'xlsx', 'ppt', 'pptx',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'tif', 'tiff', 'eml', 'msg',
+  'mp3', 'aac', 'wav', 'ogg', 'opus', 'flac', 'amr', 'm4a', 'mp4', 'm4v', 'mov', '3gp', 'webm', 'mkv', 'avi'];
+const CASE_FILE_ACCEPT = CASE_FILE_TYPES.map((t) => `.${t}`).join(',');
+const isCaseFile = (name) => CASE_FILE_TYPES.includes((/\.([^.]+)$/.exec(name) || ['', ''])[1].toLowerCase());
+
+/** The files that can be added; says which cannot, and why. */
+function acceptedFiles(files) {
+  const refused = files.filter((f) => !isCaseFile(f.name));
+  if (refused.length) {
+    const zip = refused.some((f) => /\.(zip|rar|7z)$/i.test(f.name));
+    alert(`Not accepted: ${refused.slice(0, 8).map((f) => f.name).join(', ')}${refused.length > 8 ? ' …' : ''}`
+      + (zip ? '\n\nZIP files must be unpacked first. Add the folder instead.' : ''));
+  }
+  return files.filter((f) => isCaseFile(f.name));
+}
+
 // -------------------- Manage Case form --------------------
-function manageCaseForm(){
+// *preset* {year, month, case, type, misc} fixes the case (and case type) to the
+// folder it was opened from; *files* are already waiting in it.
+function manageCaseForm({ preset = null, files = [], onUploaded } = {}){
   const host = $('#form-host');
   if (!host) return;
   host.innerHTML = '';
-  const wrap = el('div','form-card manage-case-card');
+  const wrap = el('div','form-card manage-case-card' + (preset ? ' is-preset' : ''));
   wrap.innerHTML = `
     <h3 class="section-title">Manage Case</h3>
 
@@ -3108,7 +3296,7 @@ function manageCaseForm(){
 
     <div id="mc-brief-host" class="results mc-brief-host" hidden></div>
     <div class="dropzone" id="drop" tabindex="0">Drag & drop files here or click to select</div>
-    <input type="file" id="file" hidden accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.json" multiple />
+    <input type="file" id="file" hidden accept="${CASE_FILE_ACCEPT}" multiple />
     <div id="file-list" class="results"></div>
 
     <div class="form-actions">
@@ -3198,7 +3386,7 @@ function manageCaseForm(){
     del.title = 'Delete';
     del.innerHTML = '<i class="fa-solid fa-trash" aria-hidden="true"></i><span class="sr-only">Delete</span>';
     del.addEventListener('click', async () => {
-      const ok = await openConfirm('Delete this case\'s brief? It cannot be recovered.');
+      const ok = await openConfirm('Delete this case\'s brief? It goes to the bin.');
       if (!ok) return;
       const r = await fetch('/api/case-brief/delete', {
         method: 'POST',
@@ -3412,6 +3600,7 @@ function manageCaseForm(){
       try {
           const obj = JSON.parse(noteState.content || '{}');
           representing = (obj['Our Party'] === 'Respondent') ? 'Respondent' : 'Petitioner';
+          caseCategory = obj['Case Category'] || '';
       } catch (_) { representing = 'Petitioner'; }
       mountPrimarySubcat();
       updateProcLock();
@@ -3519,13 +3708,14 @@ function manageCaseForm(){
 
 
   // Load initial years
-  loadYears();
+  if (!preset) loadYears();
 
   // --- File Category -> File Subcategory (grouped searchable taxonomy) -------
   // Civil/Criminal/Commercial → searchable taxonomy dropdown. Case Law / Invoices
   // / Legal Notices keep NO subcategory (a disabled placeholder is shown).
   // ---- v4.8: role-aware primary taxonomy + Misc proceedings ----
   let representing = 'Petitioner';
+  let caseCategory = '';
   function branchOf() {
     const d = $('#domain')?.value || '';
     return (d === 'Civil' || d === 'Criminal' || d === 'Commercial') ? d : null;
@@ -3536,12 +3726,25 @@ function manageCaseForm(){
     (values || []).forEach((v) => { const o = el('option'); o.value = v; o.textContent = v; sel.append(o); });
     if (disabled != null) sel.disabled = disabled;
   }
+  function lockedName(host, id, name) {
+    const shown = el('input', 'mc-subcat-placeholder');
+    shown.type = 'text';
+    shown.disabled = true;
+    shown.value = name;
+    const hidden = el('input');
+    hidden.type = 'hidden';
+    hidden.id = id;
+    hidden.value = name;
+    host.append(shown, hidden);
+  }
   function mountPrimarySubcat() {
     const host = $('#subcategory-host');
     if (!host) return;
     host.innerHTML = '';
     const branch = branchOf();
-    if (branch) {
+    if (preset?.type) {
+      lockedName(host, 'subcategory', preset.type);
+    } else if (branch) {
       buildGroupedSearchableDropdown(host, 'subcategory', 'Search file subcategory…',
         primarySubcats(branch, representing));
     } else {
@@ -3557,7 +3760,9 @@ function manageCaseForm(){
     if (!host) return;
     host.innerHTML = '';
     const branch = branchOf();
-    if (branch) {
+    if (preset?.misc) {
+      lockedName(host, 'misc-proceeding', preset.misc);
+    } else if (branch) {
       buildGroupedSearchableDropdown(host, 'misc-proceeding',
         'Search misc application / interim relief…', MISC_SUBCATS[branch] || []);
     } else {
@@ -3649,13 +3854,13 @@ function manageCaseForm(){
   const dz = $('#drop');
   const fileInput = $('#file');
   const fileList  = $('#file-list');
-  let selectedFiles = [];
+  let selectedFiles = Array.from(files);
 
   // Brief takes one PDF; every other category the usual set, several at once.
   function syncBriefMode() {
     const brief = isBriefMode();
     if (fileInput) {
-      fileInput.accept = brief ? '.pdf' : '.pdf,.docx,.txt,.png,.jpg,.jpeg,.json';
+      fileInput.accept = brief ? '.pdf' : CASE_FILE_ACCEPT;
       fileInput.multiple = !brief;
     }
     const dropZone = $('#drop');
@@ -3676,7 +3881,7 @@ function manageCaseForm(){
     if (!selectedFiles.length){ fileList.textContent = 'No files selected.'; return; }
     selectedFiles.forEach((f, idx) => {
       const row = el('div','result-item');
-      const name = el('div'); name.textContent = f.name;
+      const name = el('div'); name.textContent = (f._folder ? `${f._folder}/` : '') + f.name;
       const meta = el('span','badge'); meta.textContent = `${(f.size/1024).toFixed(1)} KB`;
       const rm = el('button'); rm.type = 'button'; rm.textContent = '✕'; rm.className = 'btn-ghost';
       rm.style.padding = '4px 8px'; rm.style.marginLeft = 'auto';
@@ -3689,18 +3894,22 @@ function manageCaseForm(){
   function chooseFiles(){ fileInput?.click(); }
   dz?.addEventListener('click', chooseFiles);
   dz?.addEventListener('keydown', (e)=>{ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); chooseFiles(); }});
-  fileInput?.addEventListener('change', ()=>{ selectedFiles = Array.from(fileInput.files || []); renderSelected(); });
+  fileInput?.addEventListener('change', ()=>{ addFiles(Array.from(fileInput.files || [])); fileInput.value = ''; });
   dz?.addEventListener('dragover', e=>{ e.preventDefault(); dz.classList.add('dragover'); });
   dz?.addEventListener('dragleave', ()=> dz.classList.remove('dragover'));
   dz?.addEventListener('drop', e=>{
     e.preventDefault(); dz.classList.remove('dragover');
-    const files = Array.from(e.dataTransfer.files || []);
-    if (!files.length) return;
-    const key = f => `${f.name}-${f.size}`;
-    const have = new Set(selectedFiles.map(key));
-    files.forEach(f => { if (!have.has(key(f))) selectedFiles.push(f); });
-    renderSelected();
+    addFiles(Array.from(e.dataTransfer.files || []));
   });
+
+  function addFiles(list) {
+    const picked = acceptedFiles(list);
+    if (isBriefMode()) selectedFiles = [];
+    const key = f => `${f._folder || ''}/${f.name}-${f.size}`;
+    const have = new Set(selectedFiles.map(key));
+    picked.forEach(f => { if (!have.has(key(f))) selectedFiles.push(f); });
+    renderSelected();
+  }
 
   $('#mc-go')?.addEventListener('click', async ()=>{
     const year  = yearSel.value || '';
@@ -3714,7 +3923,7 @@ function manageCaseForm(){
       if (!/\.pdf$/i.test(selectedFiles[0].name)) { alert('The brief must be a PDF.'); return; }
       if (briefState.exists) {
         const ok = await openConfirm(
-          'Replace the existing brief? The current one is overwritten and cannot be recovered.',
+          'Replace the existing brief? The current one is kept as a previous version.',
           'Replace Brief');
         if (!ok) return;
       }
@@ -3734,50 +3943,92 @@ function manageCaseForm(){
       if (!proceeding) { alert('Choose a misc application / interim relief.'); return; }
     }
 
-    const fd = new FormData();
-    fd.set('Year', year);
-    fd.set('Month', month);
-    fd.set('Case Name', cname);
-    fd.set('Domain', $('#domain')?.value || '');
-    fd.set('Subcategory', subcategory);
-    fd.set('Proceeding', proceeding);
-    fd.set('Subfolder', $('#mc-subfolder')?.value || '');
-    fd.set('Main Type', ($('#main-type')?.value || '').trim());
-    fd.set('Date', $('#mc-date')?.value || '');
-    selectedFiles.forEach(f => fd.append('file', f));
-
-    const progress = makeProgressBar(fileList);
-    let r;
-    try {
-      // Oversized files go up in slices first; the form then just references
-      // them, keeping every request under Cloudflare's 100 MB body limit.
-      await offloadLargeFiles(fd, 'file', selectedFiles, (frac) => progress.set(frac * 0.9));
-      r = await uploadWithProgress('/manage-case/upload', fd, (frac) => progress.set(0.9 + frac * 0.1));
-    } catch (err) {
-      progress.done();
-      alert('Upload failed: ' + (err.message || err));
+    const subfolder = $('#mc-subfolder')?.value || '';
+    if (branch && !subfolder && selectedFiles.some(f => f._folder)) {
+      alert('Choose a sub-folder, so the folder you added keeps its shape.');
       return;
+    }
+
+    goBtn.disabled = true;
+    const progress = makeProgressBar(fileList);
+    const ops = [];
+    let data;
+    try {
+      // The same case type may be there already, spelt another way.
+      let filedUnder = subcategory;
+      let filedWithin = proceeding;
+      if (branch && !preset?.type) {
+        const settled = await settleFolderName(`${year}/${month}/${cname}`, subcategory);
+        if (!settled) return;
+        filedUnder = settled.name;
+        if (settled.op) ops.push(settled.op);
+      }
+      if (proceeding && !preset?.misc) {
+        const settled = await settleFolderName(`${year}/${month}/${cname}/${folderName(filedUnder)}`, proceeding);
+        if (!settled) return;
+        filedWithin = settled.name;
+        if (settled.op) ops.push(settled.op);
+      }
+
+      // One request for each folder the files came in; usually just one.
+      const groups = new Map();
+      selectedFiles.forEach(f => {
+        const k = f._folder || '';
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(f);
+      });
+      const total = selectedFiles.reduce((n, f) => n + f.size, 0) || 1;
+      let sent = 0, op = '';
+      data = { ok: true, saved_as: [], skipped: [] };
+      for (const [folder, group] of groups) {
+        const fd = new FormData();
+        fd.set('Year', year);
+        fd.set('Month', month);
+        fd.set('Case Name', cname);
+        fd.set('Domain', $('#domain')?.value || '');
+        fd.set('Subcategory', filedUnder);
+        fd.set('Proceeding', filedWithin);
+        fd.set('Subfolder', subfolder);
+        fd.set('Folder', folder);
+        fd.set('Main Type', ($('#main-type')?.value || '').trim());
+        fd.set('Date', $('#mc-date')?.value || '');
+        fd.set('op', op);
+        group.forEach(f => fd.append('file', f));
+        const size = group.reduce((n, f) => n + f.size, 0);
+        const show = (frac) => progress.set((sent + frac * size) / total);
+        // Oversized files go up in slices first; the form then just references
+        // them, keeping every request under Cloudflare's 100 MB body limit.
+        await offloadLargeFiles(fd, 'file', group, (frac) => show(frac * 0.9));
+        const r = await uploadWithProgress('/manage-case/upload', fd, (frac) => show(0.9 + frac * 0.1));
+        sent += size;
+        const got = r.data || {
+          msg: (r.text || '').replace(/\s+/g, ' ').trim().slice(0, 220) || `Upload failed (HTTP ${r.status}).`,
+        };
+        if (!r.ok || !got.ok) { data = { ...data, ok: false, msg: got.msg || `Upload failed (HTTP ${r.status}).` }; break; }
+        op = got.op || '';
+        if (op && !ops.includes(op)) ops.push(op);
+        data.saved_as.push(...[].concat(got.saved_as || []));
+        data.skipped.push(...(got.skipped || []));
+        data.replaced = got.replaced;
+        data.folder = got.folder || data.folder;
+      }
+    } catch (err) {
+      data = { ok: false, msg: err.message || String(err) };
     } finally {
       progress.done();
+      goBtn.disabled = false;
     }
-    let data = r.data;
-    if (!data) {
-      const compact = (r.text || '').replace(/\s+/g, ' ').trim();
-      const fallback = compact ? compact.slice(0, 220) : '';
-      data = {
-        ok: false,
-        msg: fallback || `Upload failed (HTTP ${r.status}).`,
-      };
-    }
-    if (!r.ok && (!data || data.ok)) {
-      data = { ok: false, msg: `Upload failed (HTTP ${r.status}).` };
+    const refused = (data.skipped || []).map(f => `${f.name}: ${f.why}`).join('\n');
+    if (onUploaded && (data.ok || data.saved_as?.length)) {
+      if (refused || !data.ok) alert([data.ok ? '' : `Error: ${data.msg}`, refused].filter(Boolean).join('\n\n'));
+      onUploaded({ ops, count: data.saved_as.length, folder: data.folder });
+      return;
     }
     if (data.ok) {
       if (briefUpload) {
         alert(data.replaced ? 'Brief replaced.' : 'Brief uploaded.');
       } else {
-        const saved = Array.isArray(data.saved_as) ? data.saved_as.join('\n') : data.saved_as;
-        alert('Saved:\n' + saved);
+        alert('Saved:\n' + data.saved_as.join('\n') + (refused ? `\n\nNot accepted:\n${refused}` : ''));
       }
       selectedFiles = []; if (fileInput) fileInput.value = ''; renderSelected();
       if (briefUpload) refreshBrief();
@@ -3792,7 +4043,8 @@ function manageCaseForm(){
   // stacking context. Body-mounting also lets the global click/Esc closers
   // dismiss it with no extra code.
   const moreBtn = $('#mc-go-more');
-  if (moreBtn) {
+  if (preset) moreBtn?.remove();
+  else if (moreBtn) {
     const menu = el('div', 'case-action-menu');
     const tplOpt = el('button', '');
     tplOpt.type = 'button';
@@ -3857,6 +4109,33 @@ function manageCaseForm(){
       } finally {
         moreBtn.disabled = false;
       }
+    });
+  }
+
+  // Opened from a folder: the case is known, and perhaps its type.
+  if (preset) {
+    for (const [sel, value] of [[yearSel, preset.year], [monthSel, preset.month], [caseSel, preset.case]]) {
+      const o = el('option');
+      o.value = o.textContent = value;
+      sel.append(o);
+      sel.value = value;
+    }
+    updateCaseActions().then(() => {
+      const domain = $('#domain');
+      if (!preset.type || !domain) return;
+      // Which category a case type belongs to; the case's own, where it is in both.
+      const holds = (b) => primarySubcats(b, representing).some(g => g.items.some(it => folderName(it) === preset.type));
+      const branches = ['Criminal', 'Civil', 'Commercial'];
+      const branch = [caseCategory, ...branches].find(b => branches.includes(b) && holds(b))
+        || branches.find(b => b === caseCategory);
+      if (branch) {
+        domain.value = branch;
+        domain.disabled = true;
+      }
+      syncDomainUI();
+      if (preset.misc) activateProcTab('misc');
+      if (preset.type) wrap.classList.add('has-type');
+      if (preset.misc) wrap.querySelectorAll('.mc-proc-tab').forEach(t => { t.disabled = true; });
     });
   }
 

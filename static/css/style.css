@@ -5222,5 +5222,34 @@ input[type="number"].year-input {
 /* Split button: Upload on the left, a caret opening the folder-template menu on
    the right. The 1px gap keeps the halves separable against the shared fill. */
 .mc-go-split { display: inline-flex; align-items: stretch; }
-.mc-go-split #mc-go { border-radius: 12px 0 0 12px; }
+.mc-go-split #mc-go:not(:only-child) { border-radius: 12px 0 0 12px; }
 .mc-split-toggle { border-radius: 0 12px 12px 0; padding: 0 12px; margin-left: 1px; }
+
+/* openDialog() in main.js: a window made on the spot, on top of any other. */
+.app-dialog { z-index: 110; }
+.app-dialog .modal-content { width: min(560px, 92vw); max-height: 92dvh; overflow-y: auto; }
+.app-dialog .modal-content.is-wide { width: min(820px, 94vw); }
+.app-dialog .modal-head h3 { margin: 0; }
+.app-dialog-text { margin: 4px 2px; line-height: 1.5; overflow-wrap: anywhere; }
+.app-dialog .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+
+.doc-viewer-body audio { width: min(560px, 90%); }
+.doc-viewer-body video { max-width: 100%; max-height: 100%; }
+.doc-viewer-text {
+    align-self: stretch;
+    width: 100%;
+    margin: 0;
+    padding: 18px;
+    overflow: auto;
+    color: var(--text);
+    font: 14px/1.6 ui-monospace, monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.doc-viewer-actions [hidden] { display: none; }
+@media (max-width: 640px) {
+    /* On a phone these are sheets, as wide as the screen like the others. */
+    .modal-content.doc-viewer,
+    .app-dialog .modal-content,
+    .app-dialog .modal-content.is-wide { width: 100%; }
+}

@@ -31,7 +31,7 @@ from typing import Dict, Any, Iterable, List, Optional, Tuple
 
 # ---- Flask / Werkzeug ---------------------------------------------------
 from flask import (
-    Request,
+    Request, Response,
     Flask, request, jsonify, session, redirect, url_for,
     render_template, render_template_string, flash, send_file, send_from_directory, g, abort,
     has_request_context, after_this_request,
@@ -71,6 +71,8 @@ from services.users import (
 )
 from services.email import send_email_async, EmailConfigError, clear_email_cache
 from services import calendar_events as cal
+from services import files as case_files
+from services.files import FilesError, STANDARD_SUBDIRS
 from services import invoices as inv
 from services import reminders as rem
 from services.digest import send_daily_digest
@@ -123,15 +125,6 @@ CASE_LAW_CASE_TYPES = {
         "Trademark", "Copyright", "Patent", "Banking", "Constitutional", "Others"
     ],
 }
-
-# Standard sub-folders offered under every subcategory / misc-proceeding dir
-# (v4.8).  Created on demand at upload.  "Judgments & Orders" avoids the slash
-# that the taxonomy flattener would otherwise turn into " - ".
-STANDARD_SUBDIRS = (
-    "Primary Documents", "Case Law", "Research", "Annexures", "Drafts",
-    "Notes", "Court Copies", "Pleadings", "Judgments & Orders",
-)
-
 # ── Court / Forum constants ──────────────────────────────────────────────────
 COURT_TYPES = ("Supreme Court", "Federal Court", "Privy Council", "High Court")
 
@@ -413,6 +406,10 @@ def _safe_path(path: Path, root: Path) -> Path:
     # Allow exact match (root itself) or a child of root
     if resolved != root_resolved and not str(resolved).startswith(str(root_resolved) + os.sep):
         raise ValueError("Path escapes allowed root")
+    # The bin and previous versions are only reached through services/files.py.
+    if FS_ROOT and root_resolved == FS_ROOT.resolve() and resolved != root_resolved \
+            and resolved.relative_to(root_resolved).parts[0] in case_files.RESERVED:
+        raise ValueError("Path is reserved")
     return resolved
 
 
@@ -2127,6 +2124,9 @@ def create_case():
         cdir = _safe_path(cdir, FS_ROOT)
     except ValueError:
         return jsonify({"ok": False, "msg": "Invalid path"}), 400
+    # An existing case keeps its note; creating it again used to blank it.
+    if cdir.exists() and any(cdir.iterdir()):
+        return jsonify({"ok": False, "msg": "That case already exists for this month."}), 409
     cdir.mkdir(parents=True, exist_ok=True)
 
     # Note.json payload (Title Case keys with spaces)
@@ -2146,11 +2146,14 @@ def create_case():
 
     note_text = make_note_json(payload)
     (cdir / "Note.json").write_text(note_text, encoding="utf-8")
+    with case_files.Op(get_app_db(), FS_ROOT, g.current_user, "New case") as op:
+        op.adopt(cdir)
+        op.log(op.rel(cdir), "created")
 
     # year/month/case let the form file follow-up uploads (a brief attached
     # at creation) into the case it just made, without parsing the path.
     return jsonify({"ok": True, "path": str(cdir),
-                    "year": str(year), "month": month, "case": case_name})
+                    "year": str(year), "month": month, "case": case_name, "op": op.id})
 
 
 # ---- Manage Case (Upload, Copy & Rename) --------------------------------
@@ -2330,152 +2333,88 @@ def manage_case_upload():
         base = Path(secure_filename(filename)).stem
         return re.sub(r"\s+", " ", base).strip()
 
-    saved_paths = []
+    files = [f for f in files if f and f.filename]
+    kind = domain.lower()
 
     # ---------- Brief: one PDF per case, Brief.pdf beside Note.json ----------
     # A fixed name, like Note.json's, so the case's brief is always findable.
-    # Uploading again overwrites it; the write goes to a temp file first and is
-    # swapped in atomically, so a failed upload never leaves half a brief.
-    if domain.lower() == "brief":
-        picked = [f for f in files if f and f.filename]
-        if len(picked) != 1:
+    # The one it replaces is kept as a previous version.
+    if kind == "brief":
+        if len(files) != 1:
             return jsonify({"ok": False, "msg": "Choose one PDF for the brief."}), 400
-        brief = picked[0]
-        if not brief.filename.lower().endswith(".pdf"):
+        if not files[0].filename.lower().endswith(".pdf"):
             return jsonify({"ok": False, "msg": "The brief must be a PDF."}), 400
-        upload_err = validate_upload(brief)
-        if upload_err:
-            return jsonify({"ok": False, "msg": upload_err}), 400
         dest = cdir / CASE_BRIEF_NAME
-        existed = dest.is_file()
-        tmp = cdir / f".{CASE_BRIEF_NAME}.upload-{secrets.token_hex(6)}"
         try:
-            brief.save(tmp)
-            os.replace(tmp, dest)
+            done = case_files.receive(get_app_db(), FS_ROOT, g.current_user, files[0].save, dest, choice="version")
+        except FilesError as exc:
+            return jsonify({"ok": False, "msg": str(exc)}), 400
         except OSError as exc:
             log.error("Failed to save case brief: %s", exc, exc_info=True)
             return jsonify({"ok": False, "msg": "Failed to save the brief."}), 500
-        finally:
-            with suppress(OSError):
-                if tmp.exists():
-                    tmp.unlink()
-        return jsonify({"ok": True, "saved_as": [str(dest)], "replaced": existed})
+        return jsonify({"ok": True, "saved_as": [str(dest)], "replaced": done["replaced"], "op": done["op"]})
 
-    # ---------- NEW: Case Law handling ----------
-    if domain.lower() == "case law":
-        target_dir = cdir / "Case Laws"
-        target_dir.mkdir(parents=True, exist_ok=True)
-
-        for f in files:
-            if not f or f.filename == "":
-                continue
-            upload_err = validate_upload(f)
-            if upload_err:
-                continue
-
-            ext = f.filename.rsplit(".", 1)[1].lower()
-
-            # Filename = Main Type (as typed) OR fallback to original stem
-            base = (main_type or "").strip() or safe_stem(f.filename)
-            # sanitize whitespace
-            base = re.sub(r"\s+", " ", base).strip()
-            new_name = f"{base}.{ext}"
-            final_dest = resolve_unique_destination(target_dir, new_name)
-            try:
-                f.save(final_dest)
-            except OSError as exc:
-                log.error("Failed to save uploaded file: %s", exc, exc_info=True)
-                return jsonify({"ok": False, "msg": "Failed to save the uploaded file."}), 500
-            saved_paths.append(str(final_dest))
-
-        if not saved_paths:
-            return jsonify({"ok": False, "msg": "No files were saved (unsupported type?)"}), 400
-
-        return jsonify({"ok": True, "saved_as": saved_paths})
-    # ---------- END Case Law handling ----------
-
-    # ---------- Legal Notices handling ----------
-    # Plain document upload into the case's "Legal Notices" subfolder.
-    # (The dedicated /legal-notice page handles letterhead + header stamping;
-    # here we just file an existing notice PDF alongside the case.)
-    if domain.lower() == "legal notices":
-        target_dir = cdir / "Legal Notices"
-        target_dir.mkdir(parents=True, exist_ok=True)
-
-        for f in files:
-            if not f or f.filename == "":
-                continue
-            upload_err = validate_upload(f)
-            if upload_err:
-                continue
-            ext = f.filename.rsplit(".", 1)[1].lower()
-            base = (main_type or "").strip() or safe_stem(f.filename)
-            base = re.sub(r"\s+", " ", base).strip()
-            new_name = f"{base}.{ext}"
-            final_dest = resolve_unique_destination(target_dir, new_name)
-            try:
-                f.save(final_dest)
-            except OSError as exc:
-                log.error("Failed to save uploaded file: %s", exc, exc_info=True)
-                return jsonify({"ok": False, "msg": "Failed to save the uploaded file."}), 500
-            saved_paths.append(str(final_dest))
-
-        if not saved_paths:
-            return jsonify({"ok": False, "msg": "No files were saved (unsupported type?)"}), 400
-
-        return jsonify({"ok": True, "saved_as": saved_paths})
-    # ---------- END Legal Notices handling ----------
-
-    # Regular categories (Criminal/Civil/Commercial).  v4.8: an upload may target
+    # ---------- Where the files go, and what they are called ----------
+    # Case Law, Legal Notices and Invoices have one folder each.  Criminal,
+    # Civil and Commercial go to
     #   Case / <Subcategory> / [<Misc proceeding>] / [<Standard sub-folder>]
-    # each component sanitized to a single OS-safe folder and created on demand.
-    proceeding = _folder_component(form.get("Proceeding"))   # optional misc-proceeding category
-    subfolder = _folder_component(form.get("Subfolder"))      # optional standard sub-folder
-    if subfolder and subfolder not in STANDARD_SUBDIRS:
-        return jsonify({"ok": False, "msg": "Invalid sub-folder."}), 400
-
-    target_dir = cdir
-    if subcategory:
-        target_dir = target_dir / subcategory
-    if proceeding:
-        target_dir = target_dir / proceeding
-    if subfolder:
-        target_dir = target_dir / subfolder
+    # each part a single OS-safe folder, made on demand.
+    own_folder = {"case law": "Case Laws", "legal notices": "Legal Notices", "invoices": "Invoices"}.get(kind)
+    if own_folder:
+        where = [own_folder]
+    else:
+        subfolder = _folder_component(form.get("Subfolder"))      # optional standard sub-folder
+        if subfolder and subfolder not in STANDARD_SUBDIRS:
+            return jsonify({"ok": False, "msg": "Invalid sub-folder."}), 400
+        where = [p for p in (subcategory, _folder_component(form.get("Proceeding")), subfolder) if p]
     try:
-        target_dir = _safe_path(target_dir, FS_ROOT)
+        target_dir = _safe_path(cdir.joinpath(*where), FS_ROOT)
+        if case_files.place(target_dir.relative_to(FS_ROOT.resolve()).parts) == "final":
+            # A dropped folder keeps its shape inside one of the final folders.
+            inner = [case_files.clean_name(p) for p in (form.get("Folder") or "").split("/") if p.strip()]
+            target_dir = _safe_path(target_dir.joinpath(*filter(None, inner)), FS_ROOT)
     except ValueError:
         return jsonify({"ok": False, "msg": "Invalid subcategory/proceeding."}), 400
-    target_dir.mkdir(parents=True, exist_ok=True)
 
-    for f in files:
-        if not f or f.filename == "":
-            continue
-        upload_err = validate_upload(f)
-        if upload_err:
-            continue
-
-        ext = f.filename.rsplit(".", 1)[1].lower()
-
-        # Naming rules:
+    def filed_name(filename: str) -> str:
+        ext = case_files.extension(filename)
+        if own_folder:              # the title as typed, or the file's own name
+            return f"{main_type or safe_stem(filename)}.{ext}"
         # - If subcategory is "Primary Documents" OR main_type is empty => keep original name, append " - {Case Name}"
         # - Else => use the typed scheme "(DDMMYYYY) TYPE DOMAIN CaseName.ext"
-        is_primary_docs = subcategory and subcategory.strip().lower() == "primary documents"
-        if is_primary_docs or not main_type:
-            base = safe_stem(f.filename)
-            new_name = f"{base} - {case_name}.{ext}"
-        else:
-            new_name = build_filename(dt, main_type, domain, case_name, ext)
-        final_dest = resolve_unique_destination(target_dir, new_name)
-        try:
-            f.save(final_dest)
-        except OSError as exc:
-            return jsonify({"ok": False, "msg": f"Failed to save uploaded file: {exc}"}), 500
-        saved_paths.append(str(final_dest))
+        if subcategory.lower() == "primary documents" or not main_type:
+            return f"{safe_stem(filename)} - {case_name}.{ext}"
+        return build_filename(dt, main_type, domain, case_name, ext)
 
-    if not saved_paths:
-        return jsonify({"ok": False, "msg": "No files were saved (unsupported type?)"}), 400
+    saved_paths: List[str] = []
+    ready: List[Tuple[Path, str]] = []
+    skipped: List[Dict[str, str]] = []
+    try:
+        for f in files:             # written aside and checked before anything is locked
+            try:
+                ready.append((case_files.intake(FS_ROOT, f.save, f.filename), filed_name(f.filename)))
+            except FilesError as exc:
+                skipped.append({"name": f.filename, "why": str(exc)})
+        if not ready:
+            return jsonify({"ok": False, "msg": skipped[0]["why"] if skipped else "No files provided.",
+                            "skipped": skipped}), 400
+        with case_files.Op(get_app_db(), FS_ROOT, g.current_user, "Upload",
+                           extend=form.get("op", type=int)) as op:
+            for tmp, name in ready:
+                case_files.put(op, tmp, resolve_unique_destination(target_dir, name), "both")
+                saved_paths.append(str(op.path(op.steps[-1]["p"])))
+    except FilesError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), exc.status
+    except OSError as exc:
+        log.error("Failed to save uploaded file: %s", exc, exc_info=True)
+        return jsonify({"ok": False, "msg": "Failed to save the uploaded file."}), 500
+    finally:
+        for tmp, _ in ready:
+            case_files.discard(tmp)
 
-    return jsonify({"ok": True, "saved_as": saved_paths})
+    return jsonify({"ok": True, "saved_as": saved_paths, "skipped": skipped, "op": op.id,
+                    "folder": target_dir.relative_to(FS_ROOT.resolve()).as_posix()})
+
 
 # ---- Case briefs ----------------------------------------------------------
 # Each case may hold one brief, a PDF at <case>/Brief.pdf beside Note.json.
@@ -2547,7 +2486,7 @@ def api_case_brief_delete():
     if not path.is_file():
         return jsonify({"ok": False, "msg": "This case has no brief."}), 404
     try:
-        path.unlink()
+        _bin_item(path)
     except OSError as exc:
         log.error("Failed to delete case brief: %s", exc, exc_info=True)
         return jsonify({"ok": False, "msg": "Could not delete the brief."}), 500
@@ -2635,18 +2574,13 @@ def api_case_template():
 @require_login
 def static_serve():
     raw = request.args.get("path", "")
-    download = request.args.get("download") in {"1", "true", "yes"}
     try:
         path = _safe_path(Path(raw), FS_ROOT)
     except (ValueError, OSError):
         return "Not found", 404
     if not path.is_file():
         return "Not found", 404
-    resp = send_file(path, as_attachment=download, conditional=True)
-    resp.cache_control.public = True
-    resp.cache_control.max_age = STATIC_MAX_AGE
-    resp.expires = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=STATIC_MAX_AGE)
-    return resp
+    return _files_send(path, path.name)
 
 
 # ---- Search -------------------------------------------------------------
@@ -2730,7 +2664,7 @@ def search():
                     p = target / name
                     if not p.is_file():
                         continue
-                    if not allowed_file(name):
+                    if case_files.name_problem(name):
                         continue
 
                     rel = p.relative_to(FS_ROOT)
@@ -2780,6 +2714,19 @@ def search():
 
 # ---- delete-file --------------------------------
 
+def _in_case_tree(path: Path) -> bool:
+    """True for anything under a year folder of FS_ROOT."""
+    rel = path.relative_to(FS_ROOT.resolve())
+    return bool(rel.parts) and re.fullmatch(r"\d{4}", rel.parts[0]) is not None
+
+
+def _bin_item(path: Path) -> Dict[str, Any]:
+    rel = path.relative_to(FS_ROOT.resolve()).as_posix()
+    done = case_files.delete(get_app_db(), FS_ROOT, g.current_user, [rel])
+    _files_done("to the bin", rel)
+    return done
+
+
 
 @app.post("/api/delete-file")
 @require_admin_api
@@ -2801,8 +2748,12 @@ def api_delete_file():
         if not target.is_file():
             return jsonify({"ok": False, "msg": "Not a file"}), 400
 
+        if _in_case_tree(target):
+            return jsonify({"ok": True, "op": _bin_item(target)["op"]})
         target.unlink()
         return jsonify({"ok": True})
+    except FilesError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), exc.status
     except FileNotFoundError:
         return jsonify({"ok": False, "msg": "File not found"}), 404
     except Exception as e:
@@ -2862,18 +2813,17 @@ def api_rename_case():
     if target.exists():
         return jsonify({"ok": False, "msg": "A case with that name already exists"}), 409
 
-    source.rename(target)
-
-    # Keep calendar events pointing at the renamed case.  The filesystem is
-    # the source of truth — a cascade failure is logged, never surfaced.
+    # Hearings, invoices, stars and versions follow, or nothing changes at all.
     if len(rel.parts) == 3:
         try:
-            conn = get_app_db()
-            cal.rename_case_events(conn, rel.parts[0], rel.parts[1], rel.parts[2], new_name)
-            inv.rename_case(conn, rel.parts[0], rel.parts[1], rel.parts[2], new_name)
-            conn.commit()
-        except Exception:
-            log.exception("Calendar / invoice cascade failed for rename of %s", rel)
+            case_files.rename(get_app_db(), FS_ROOT, g.current_user, rel.as_posix(), new_name)
+        except FilesError as exc:
+            return jsonify({"ok": False, "msg": str(exc)}), exc.status
+        except (OSError, sqlite3.Error) as exc:
+            log.error("Rename failed for %s: %s", rel, exc, exc_info=True)
+            return jsonify({"ok": False, "msg": "Rename failed."}), 500
+    else:
+        source.rename(target)
 
     return jsonify({"ok": True, "new_path": str(target)})
 
@@ -2915,32 +2865,21 @@ def api_delete_item():
         if depth < 3:
             return jsonify({"ok": False, "msg": "Cannot delete top-level directories"}), 403
 
-        # Opt-in scope narrowing for the Files page, which must never reach
-        # outside the case tree. Existing callers omit it and are unaffected —
-        # the search page deletes case-law files through this same route.
-        if (data.get("scope") or "") == "cases" and not _in_case_tree(rel.parts):
-            return jsonify({"ok": False, "msg": "Outside the case tree"}), 403
-
         if not target.exists():
             return jsonify({"ok": False, "msg": "Not found"}), 404
 
-        was_case_dir = target.is_dir() and depth == 3
+        # Case files go to the bin, a deleted case with its hearings.  Other
+        # folders (case law from the search page) are still removed outright.
+        if _in_case_tree(target):
+            return jsonify({"ok": True, "op": _bin_item(target)["op"]})
         if target.is_dir():
             shutil.rmtree(target)
         else:
             target.unlink()
 
-        # A deleted case takes its calendar events with it (participants and
-        # assignees fall via ON DELETE CASCADE).  Log-only on failure.
-        if was_case_dir:
-            try:
-                conn = get_app_db()
-                cal.delete_case_events(conn, rel.parts[0], rel.parts[1], rel.parts[2])
-                conn.commit()
-            except Exception:
-                log.exception("Calendar event cascade failed for delete of %s", rel)
-
         return jsonify({"ok": True})
+    except FilesError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), exc.status
     except FileNotFoundError:
         return jsonify({"ok": False, "msg": "Not found"}), 404
     except Exception as e:
@@ -3082,17 +3021,6 @@ def calendar_page():
         "calendar.html",
         hearing_purposes=cal.HEARING_PURPOSES,
     )
-
-
-@app.get("/files")
-@require_login
-def files_page():
-    """Drive-like file manager over the case tree.
-
-    Interns never reach this: the endpoint is absent from
-    ``_INTERN_ALLOWED_ENDPOINTS``, so the guard redirects them home.
-    """
-    return render_template("files.html", standard_subdirs=list(STANDARD_SUBDIRS))
 
 
 @app.get("/api/calendar/events")
@@ -3500,10 +3428,12 @@ def api_dir_tree():
         dirs = []
         files = []
         for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
+            if entry.name.startswith("."):
+                continue
             if entry.is_dir():
                 dirs.append(entry.name)
             elif entry.is_file():
-                if allowed_file(entry.name):
+                if case_files.name_problem(entry.name) is None:
                     files.append({"name": entry.name, "path": str(entry)})
         return jsonify({"dirs": dirs, "files": files})
     except Exception as e:
@@ -3515,477 +3445,362 @@ def api_dir_tree():
 # FILES PAGE
 # ════════════════════════════════════════════════════════════════════
 #
-# A Drive-like view over the case tree only — FS_ROOT/<YYYY>/<Mmm>/<case>/…
-# Case Law, Invoices, Letterheads, Vakalatnamas, Certificates and
-# Legal_Notices keep their own dedicated pages and are not reachable here.
-#
-# Every non-case top-level directory has a non-numeric name, so one rule —
-# the first path component is four digits — confines the whole feature.
+# A Drive-like view of FS_ROOT/<YYYY>/<Mmm>/<case>/…  Everything it does is
+# in services/files.py, which decides what may go where; these routes only
+# pass requests to it.  Folders with their own pages (Case Law, Invoices,
+# Letterheads …) can be looked at and downloaded here, never changed.
+# Interns are kept out by _INTERN_ALLOWED_ENDPOINTS.
 # ════════════════════════════════════════════════════════════════════
 
-_YEAR_DIR_RE = re.compile(r"\d{4}")
+def _files_api(handler):
+    """Signed-in JSON route; what services/files.py refuses becomes the reply."""
+    @wraps(handler)
+    @require_login_api
+    def wrapper(*args, **kwargs):
+        if not FS_ROOT or not FS_ROOT.is_dir():
+            return jsonify({"ok": False, "msg": "File storage is not set up yet."}), 503
+        try:
+            result = handler(*args, **kwargs)
+        except FilesError as exc:
+            return jsonify({"ok": False, "msg": str(exc), **exc.extra}), exc.status
+        except OSError as exc:
+            log.error("Files: %s failed: %s", request.path, exc, exc_info=True)
+            return jsonify({"ok": False, "msg": "The disk refused that. Nothing was changed."}), 500
+        return jsonify({"ok": True, **result}) if isinstance(result, dict) else result
+    return wrapper
 
 
-class CaseTreeError(ValueError):
-    """A Files-page path that is outside the case tree or too shallow."""
+def _files_done(action: str, what: Any) -> None:
+    log.info("Files: %s by %s: %s", action, g.current_user["email"], what)
 
 
-def _in_case_tree(parts: Iterable[str]) -> bool:
-    """True when *parts* (relative to FS_ROOT) sits under a 4-digit year dir."""
-    parts = tuple(parts)
-    return bool(parts) and bool(_YEAR_DIR_RE.fullmatch(parts[0]))
+def _files_body() -> Dict[str, Any]:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
 
 
-def _case_tree_path(raw_rel: str, *, min_depth: int = 0) -> Tuple[Path, Tuple[str, ...]]:
-    """Resolve *raw_rel* under FS_ROOT, confined to the case tree.
-
-    Raises :class:`CaseTreeError` with a user-safe message for anything outside
-    the tree or shallower than *min_depth* components.
-
-    The year check runs on the RESOLVED path, not the raw string: ``_safe_path``
-    calls ``.resolve()``, so a symlink inside a case pointing at
-    ``FS_ROOT/Case Law`` would otherwise slip past a string comparison.
-    """
-    parts_in = [p for p in (raw_rel or "").replace("\\", "/").split("/") if p]
-    if any(p in {".", ".."} for p in parts_in):
-        raise CaseTreeError("Invalid path")
-    try:
-        target = _safe_path(FS_ROOT.joinpath(*parts_in) if parts_in else FS_ROOT, FS_ROOT)
-    except (ValueError, OSError):
-        raise CaseTreeError("Invalid path")
-
-    rel = target.relative_to(FS_ROOT.resolve())
-    parts = rel.parts
-    if parts and not _in_case_tree(parts):
-        raise CaseTreeError("Outside the case tree")
-    if len(parts) < min_depth:
-        raise CaseTreeError("Choose a case folder first")
-    return target, parts
+def _files_text(data: Dict[str, Any], key: str) -> str:
+    return normalize_ws(str(data.get(key) or ""))
 
 
-def _files_entry(entry: Path, rel_parts: Tuple[str, ...]) -> Dict[str, Any]:
-    """Describe one directory entry for the Files page."""
-    rel = "/".join(rel_parts)
-    try:
-        stat = entry.stat()
-        size, mtime = stat.st_size, int(stat.st_mtime)
-    except OSError:
-        size, mtime = 0, 0
-    if entry.is_dir():
-        return {"name": entry.name, "rel": rel, "kind": "dir", "mtime": mtime}
-    return {
-        "name": entry.name,
-        "rel": rel,
-        "kind": "file",
-        "size": size,
-        "mtime": mtime,
-        # /static-serve resolves its argument against the CWD, so it needs the
-        # absolute path. Every *mutating* endpoint takes `rel` only.
-        "abs": str(entry),
-        # Non-whitelisted files are still listed — a folder that looks empty
-        # invites deleting something that is not. They just cannot be replaced.
-        "viewable": allowed_file(entry.name),
-    }
+def _files_rels(data: Dict[str, Any], key: str = "rels") -> List[str]:
+    value = data.get(key)
+    if not isinstance(value, list) or len(value) > 5000 or not all(isinstance(v, str) for v in value):
+        raise FilesError("Nothing is selected.")
+    return value
+
+
+def _files_choice(value: Any) -> str:
+    return value if value in {"version", "both", "skip"} else "ask"
+
+
+def _files_send(path: Path, name: str):
+    """Show what a browser can show safely; download everything else."""
+    ext = case_files.extension(name)
+    download = request.args.get("download") in {"1", "true", "yes"} or ext not in case_files.SHOWN_INLINE
+    kind = "text/plain; charset=utf-8" if ext in {"txt", "json", "csv"} else None
+    resp = send_file(path, mimetype=kind, as_attachment=download, download_name=name, conditional=True)
+    # The same name can hold a newer version a minute later, and these are
+    # client papers: only this browser keeps a copy, and it asks first.
+    resp.cache_control.public = None
+    resp.cache_control.private = True
+    resp.cache_control.no_cache = True
+    return resp
+
+
+@app.get("/files")
+@require_login
+def files_page():
+    return render_template("files.html", accepted=sorted(case_files.FILE_TYPES))
 
 
 @app.get("/api/files/list")
-@require_login_api
+@_files_api
 def api_files_list():
-    """List one level of the case tree for the Files page."""
-    raw = request.args.get("path", "")
-    try:
-        base, parts = _case_tree_path(raw)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-
-    if not base.is_dir():
-        return jsonify({"ok": False, "msg": "Folder not found"}), 404
-
-    dirs: List[Dict[str, Any]] = []
-    files: List[Dict[str, Any]] = []
-    try:
-        for entry in sorted(base.iterdir(), key=lambda p: p.name.lower()):
-            if entry.name.startswith("."):
-                continue
-            child = parts + (entry.name,)
-            # At the root only year directories exist as far as this page is
-            # concerned, so Case Law and friends never even appear.
-            if not parts and not (entry.is_dir() and _YEAR_DIR_RE.fullmatch(entry.name)):
-                continue
-            if entry.is_dir():
-                dirs.append(_files_entry(entry, child))
-            elif entry.is_file():
-                files.append(_files_entry(entry, child))
-    except OSError as exc:
-        log.error("Files listing failed for %r: %s", raw, exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Unable to list that folder."}), 500
-
-    crumbs = [{"name": p, "rel": "/".join(parts[: i + 1])} for i, p in enumerate(parts)]
-    return jsonify({
-        "ok": True,
-        "path": "/".join(parts),
-        "parent": "/".join(parts[:-1]) if parts else None,
-        "depth": len(parts),
-        "crumbs": crumbs,
-        "dirs": dirs,
-        "files": files,
-        "can_delete": bool(g.current_user and g.current_user["role"] == "admin"),
-        "can_write": True,
-    })
+    return case_files.listing(get_app_db(), FS_ROOT, g.current_user, request.args.get("path", ""))
 
 
-@app.post("/api/rename-item")
-@require_login_api
-def api_rename_item():
-    """Rename a file or folder *inside* a case.
+@app.get("/api/files/overview")
+@_files_api
+def api_files_overview():
+    return case_files.overview(get_app_db(), FS_ROOT, g.current_user)
 
-    Case directories themselves (depth 3) are not handled here: renaming one
-    has to cascade calendar events, which is what the admin-only
-    ``/api/rename-case`` exists to do.  Nothing at depth >= 4 is ever
-    referenced by a calendar event, so there is deliberately no cascade in
-    this route — do not "fix" that by adding one.
-    """
-    data = request.get_json(silent=True) or {}
-    rel_raw = (data.get("rel") or data.get("path") or "").strip()
-    new_name = normalize_ws(data.get("new_name"))
-    if not rel_raw or not new_name:
-        return jsonify({"ok": False, "msg": "Missing 'rel' or 'new_name'"}), 400
 
-    try:
-        _, parts = _case_tree_path(rel_raw)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if len(parts) == 3:
-        return jsonify({"ok": False, "msg": "Use the case rename action for case folders."}), 403
-    try:
-        source, parts = _case_tree_path(rel_raw, min_depth=4)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
+@app.get("/api/files/search")
+@_files_api
+def api_files_search():
+    return case_files.search(get_app_db(), FS_ROOT, g.current_user, request.args.get("q", "")[:200])
 
-    if not source.exists():
-        return jsonify({"ok": False, "msg": "Not found"}), 404
 
-    err = validate_fs_component(new_name)
-    if err:
-        return jsonify({"ok": False, "msg": err}), 400
+@app.get("/api/files/recent")
+@_files_api
+def api_files_recent():
+    return {"items": case_files.recent(get_app_db(), FS_ROOT, g.current_user)}
 
-    # Keep the extension: changing it could mask a blocked type behind an
-    # allowed one, which is what allowed_file() exists to prevent.
-    if source.is_file() and Path(new_name).suffix.lower() != source.suffix.lower():
-        return jsonify({"ok": False, "msg": "The file extension cannot be changed."}), 400
 
-    target = source.parent / new_name
-    try:
-        target = _safe_path(target, FS_ROOT)
-    except (ValueError, OSError):
-        return jsonify({"ok": False, "msg": "Invalid name"}), 400
-    if target.exists():
-        return jsonify({"ok": False, "msg": "Something with that name is already here."}), 409
+@app.get("/api/files/starred")
+@_files_api
+def api_files_starred():
+    return {"items": case_files.starred(get_app_db(), FS_ROOT, g.current_user)}
 
-    try:
-        source.rename(target)
-    except OSError as exc:
-        log.error("Rename failed for %r: %s", rel_raw, exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Rename failed."}), 500
 
-    return jsonify({"ok": True, "rel": "/".join(parts[:-1] + (new_name,))})
+@app.get("/api/files/bin")
+@_files_api
+def api_files_bin():
+    return {"items": case_files.bin_list(get_app_db(), g.current_user)}
+
+
+@app.get("/api/files/details")
+@_files_api
+def api_files_details():
+    return case_files.details(get_app_db(), FS_ROOT, g.current_user, request.args.get("rel", ""))
+
+
+@app.get("/api/files/open")
+@_files_api
+def api_files_open():
+    path, _ = case_files.resolve(FS_ROOT, request.args.get("rel", ""), firm=True)
+    if not path.is_file():
+        raise FilesError("That file is no longer there.", 404)
+    return _files_send(path, path.name)
+
+
+@app.post("/api/files/star")
+@_files_api
+def api_files_star():
+    data = _files_body()
+    case_files.set_star(get_app_db(), FS_ROOT, g.current_user, _files_rels(data), bool(data.get("on")))
+    return {}
 
 
 @app.post("/api/files/new-folder")
-@require_login_api
+@_files_api
 def api_files_new_folder():
-    """Create one of the standard sub-folders inside a case.
+    data = _files_body()
+    done = case_files.new_folder(get_app_db(), FS_ROOT, g.current_user,
+                                 str(data.get("rel") or ""), _files_text(data, "name"))
+    _files_done("new folder", done["rel"])
+    return done
 
-    Only the standard names are accepted, so the Files page cannot introduce
-    arbitrary directories that the uploader would never produce.
-    """
-    data = request.get_json(silent=True) or {}
-    name = normalize_ws(data.get("name"))
-    if name not in STANDARD_SUBDIRS:
-        return jsonify({"ok": False, "msg": "Choose one of the standard sub-folders."}), 400
 
+@app.post("/api/files/rename")
+@_files_api
+def api_files_rename():
+    data = _files_body()
+    done = case_files.rename(get_app_db(), FS_ROOT, g.current_user,
+                             str(data.get("rel") or ""), _files_text(data, "name"))
+    _files_done("rename", (data.get("rel"), done["rel"]))
+    return done
+
+
+@app.post("/api/files/transfer")
+@_files_api
+def api_files_transfer():
+    """Move, or with ``copy`` copy, a selection into a folder."""
+    data = _files_body()
+    copying = bool(data.get("copy"))
+    done = case_files.transfer(get_app_db(), FS_ROOT, g.current_user, _files_rels(data),
+                               str(data.get("dest") or ""), copy=copying, choice=_files_choice(data.get("choice")))
+    _files_done("copy" if copying else "move", (data["rels"], done["done"]))
+    return done
+
+
+@app.post("/api/files/delete")
+@_files_api
+def api_files_delete():
+    data = _files_body()
+    done = case_files.delete(get_app_db(), FS_ROOT, g.current_user, _files_rels(data))
+    _files_done("to the bin", data["rels"])
+    return done
+
+
+@app.post("/api/files/restore")
+@_files_api
+def api_files_restore():
+    data = _files_body()
+    done = case_files.restore(get_app_db(), FS_ROOT, g.current_user, _files_rels(data, "tokens"),
+                              _files_choice(data.get("choice")))
+    _files_done("restore", done["done"])
+    return done
+
+
+@app.post("/api/files/purge")
+@_files_api
+def api_files_purge():
+    """Delete chosen bin items for good, or with ``all`` empty the bin."""
+    data = _files_body()
+    tokens = None if data.get("all") is True else _files_rels(data, "tokens")
+    count = case_files.purge(get_app_db(), FS_ROOT, g.current_user, tokens)
+    _files_done("deleted for good", f"{count} item(s)")
+    return {"count": count}
+
+
+@app.post("/api/files/undo")
+@_files_api
+def api_files_undo():
+    data = _files_body()
+    redo = bool(data.get("redo"))
     try:
-        base, parts = _case_tree_path((data.get("rel") or "").strip(), min_depth=3)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if not base.is_dir():
-        return jsonify({"ok": False, "msg": "Folder not found"}), 404
+        op_id = int(data.get("op"))
+    except (TypeError, ValueError):
+        raise FilesError("There is nothing to undo.")
+    kind = case_files.undo(get_app_db(), FS_ROOT, g.current_user, op_id, redo=redo)
+    _files_done("redo" if redo else "undo", kind)
+    return {"kind": kind}
 
-    try:
-        target = _safe_path(base / name, FS_ROOT)
-        target.mkdir(exist_ok=True)
-    except (ValueError, OSError) as exc:
-        log.error("New folder failed in %r: %s", parts, exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Could not create that folder."}), 500
 
-    return jsonify({"ok": True, "rel": "/".join(parts + (name,))})
+@app.post("/api/files/check")
+@_files_api
+def api_files_check():
+    """Before an upload: what would be refused, and which names are taken."""
+    data = _files_body()
+    return case_files.upload_check(FS_ROOT, str(data.get("rel") or ""), _files_rels(data, "names"))
 
 
 @app.post("/api/files/upload")
-@require_login_api
+@_files_api
 def api_files_upload():
-    """Upload into a folder chosen in the Files page.
+    """One file into one folder.  ``name`` is its path within a dropped folder.
 
-    ``naming`` picks between the server's convention and the file's own name:
-
-    * ``standard`` (the default) — ``{stem} - {Case Name}.{ext}``, identical to
-      what a Primary Documents upload produces today.
-    * ``original`` — the filename as given, sanitised only.
-
-    The default is the convention, so the careless path is the correct one.
+    One at a time, so each can be shown, stopped and tried again by itself;
+    ``op`` ties them together so the whole drop is undone as one.
     """
-    try:
-        base, parts = _case_tree_path((request.form.get("rel") or "").strip(), min_depth=3)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if not base.is_dir():
-        return jsonify({"ok": False, "msg": "Folder not found"}), 404
-
-    files = request.files.getlist("file") + _assembled_uploads(request.form)
-    if request.form.get("chunked"):
+    form = request.form
+    sent = request.files.getlist("file") + _assembled_uploads(form)
+    if form.get("chunked"):
         @after_this_request
         def _drop_spools(response):
-            _discard_assembled(request.form)
+            _discard_assembled(form)
             return response
-    if not files:
-        return jsonify({"ok": False, "msg": "No files provided."}), 400
-
-    naming = (request.form.get("naming") or "standard").strip().lower()
-    case_name = parts[2]
-    saved: List[str] = []
-    skipped: List[str] = []
-    for f in files:
-        if not f or not f.filename:
-            continue
-        if validate_upload(f):
-            skipped.append(f.filename)
-            continue
-        ext = f.filename.rsplit(".", 1)[1].lower()
-        if naming == "original":
-            new_name = f.filename
-        else:
-            stem = re.sub(r"\s+", " ", Path(secure_filename(f.filename)).stem).strip()
-            new_name = f"{stem} - {case_name}.{ext}"
-        dest = resolve_unique_destination(base, new_name)
-        try:
-            f.save(dest)
-        except OSError as exc:
-            log.error("Files upload failed into %r: %s", parts, exc, exc_info=True)
-            return jsonify({"ok": False, "msg": "Failed to save the uploaded file."}), 500
-        saved.append(dest.name)
-
-    if not saved:
-        return jsonify({"ok": False, "msg": "No files were saved (unsupported type?)",
-                        "skipped": skipped}), 400
-    return jsonify({"ok": True, "saved": saved, "skipped": skipped})
+    if len(sent) != 1:
+        raise FilesError("Send one file at a time.")
+    target, _ = case_files.upload_target(FS_ROOT, form.get("rel", ""), form.get("name") or sent[0].filename or "")
+    done = case_files.receive(get_app_db(), FS_ROOT, g.current_user, sent[0].save, target,
+                              choice=_files_choice(form.get("choice")), extend=form.get("op", type=int))
+    _files_done("upload", done["rel"])
+    return done
 
 
-@app.post("/api/files/replace")
-@require_login_api
-def api_files_replace():
-    """Overwrite one existing file in place, keeping its name.
+@app.get("/api/files/versions")
+@_files_api
+def api_files_versions():
+    return {"versions": case_files.versions(get_app_db(), FS_ROOT, g.current_user, request.args.get("rel", ""))}
 
-    Every other write path refuses to overwrite; this is the single explicit
-    exception, which is why it is its own route rather than a flag on upload.
+
+@app.get("/api/files/version")
+@_files_api
+def api_files_version():
+    return _files_send(*case_files.version_file(get_app_db(), FS_ROOT, request.args.get("id", 0, type=int)))
+
+
+@app.post("/api/files/version")
+@_files_api
+def api_files_use_version():
+    try:
+        version_id = int(_files_body().get("id"))
+    except (TypeError, ValueError):
+        raise FilesError("That version is no longer there.", 404)
+    done = case_files.use_version(get_app_db(), FS_ROOT, g.current_user, version_id)
+    _files_done("earlier version", done["rel"])
+    return done
+
+
+@app.post("/api/files/close-names")
+@_files_api
+def api_files_close_names():
+    """Folders that look like another spelling of the one about to be made.
+
+    With ``among``, which of those names look like it instead: the correct
+    names an old folder could be merged into.
     """
-    try:
-        target, parts = _case_tree_path((request.form.get("rel") or "").strip(), min_depth=4)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if not target.is_file() or target.is_symlink():
-        return jsonify({"ok": False, "msg": "Not found"}), 404
-
-    uploads = [f for f in request.files.getlist("file") if f and f.filename]
-    if len(uploads) != 1:
-        return jsonify({"ok": False, "msg": "Choose exactly one replacement file."}), 400
-    f = uploads[0]
-
-    err = validate_upload(f)
-    if err:
-        return jsonify({"ok": False, "msg": err}), 400
-    if Path(f.filename).suffix.lower() != target.suffix.lower():
-        return jsonify({"ok": False,
-                        "msg": f"The replacement must be a {target.suffix} file."}), 400
-
-    # Write beside the original, then swap atomically. Never unlink first: a
-    # failed save after the unlink would destroy the only copy.
-    tmp = target.with_name(f"{target.name}.tmp-{secrets.token_hex(6)}")
-    try:
-        f.save(tmp)
-        os.replace(tmp, target)
-    except OSError as exc:
-        log.error("Replace failed for %r: %s", parts, exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Could not replace that file."}), 500
-    finally:
-        with suppress(OSError):
-            if tmp.exists():
-                tmp.unlink()
-
-    log.info("File replaced by %s: %s", g.current_user["email"], "/".join(parts))
-    return jsonify({"ok": True, "rel": "/".join(parts)})
+    data = _files_body()
+    if "among" in data:
+        return {"names": case_files.close_names(_files_text(data, "name"), _files_rels(data, "among"))}
+    return {"names": case_files.close_folders(FS_ROOT, str(data.get("rel") or ""),
+                                              _folder_component(_files_text(data, "name")))}
 
 
-@app.post("/api/files/move")
-@require_login_api
-def api_files_move():
-    """Move files or folders to another folder in the same case tree.
+@app.post("/api/files/merge")
+@_files_api
+def api_files_merge():
+    """Without ``stamp``: the list of what would move.  With it: do it."""
+    data = _files_body()
+    rel, name = str(data.get("rel") or ""), _files_text(data, "name")
+    if not data.get("stamp"):
+        return case_files.merge_plan(FS_ROOT, g.current_user, rel, name)
+    done = case_files.merge(get_app_db(), FS_ROOT, g.current_user, rel, name, str(data["stamp"]))
+    _files_done("merge", (rel, done["rel"]))
+    return done
 
-    Per-item results rather than an all-or-nothing batch: a name collision on
-    one file should not silently abandon the rest of a multi-select drag.
-    """
-    data = request.get_json(silent=True) or {}
-    sources = data.get("src") or []
-    if isinstance(sources, str):
-        sources = [sources]
-    if not sources:
-        return jsonify({"ok": False, "msg": "Nothing to move."}), 400
 
-    try:
-        dest, dest_parts = _case_tree_path((data.get("dest") or "").strip(), min_depth=3)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if not dest.is_dir():
-        return jsonify({"ok": False, "msg": "Destination folder not found"}), 404
+@app.post("/api/files/combine")
+@_files_api
+def api_files_combine():
+    """Join PDFs and pictures, in the order given, into one new PDF."""
+    from services import pdf_tools          # optional PDF packages, loaded when needed
 
-    moved: List[Dict[str, str]] = []
-    conflicts: List[str] = []
-    failed: List[str] = []
-    for raw in sources:
+    data = _files_body()
+    rels = _files_rels(data)
+    paths = [case_files.resolve(FS_ROOT, rel)[0] for rel in rels]
+    if len(paths) < 2:
+        raise FilesError("Choose at least two files.")
+    if not all(p.is_file() for p in paths):
+        raise FilesError("One of those files is no longer there.", 409)
+    name = case_files.clean_name(re.sub(r"\.pdf$", "", _files_text(data, "name"), flags=re.I))
+    if not name:
+        raise FilesError("Give the new file a name.")
+    folder, parts = case_files.destination(FS_ROOT, str(data.get("dest") or ""))
+    if case_files.place(parts) in {"root", "year", "month", "case"}:
+        raise FilesError("Choose a folder inside the case.")
+    position = _page_number_position(data.get("numbers"))
+
+    def save(tmp: Path) -> None:
         try:
-            source, parts = _case_tree_path((raw or "").strip(), min_depth=4)
-        except CaseTreeError:
-            failed.append(raw)
-            continue
-        if not source.exists():
-            failed.append(raw)
-            continue
-        if source.parent == dest:
-            continue  # already there; a no-op drag, not an error
-        # Compare RESOLVED paths: a symlink could otherwise smuggle a folder
-        # into its own subtree, and shutil.move would recurse forever.
-        if source == dest or dest.is_relative_to(source):
-            return jsonify({"ok": False,
-                            "msg": "A folder cannot be moved inside itself."}), 400
-        target = dest / source.name
-        if target.exists():
-            conflicts.append(source.name)
-            continue
-        try:
-            shutil.move(str(source), str(target))
-        except OSError as exc:
-            log.error("Move failed for %r: %s", raw, exc, exc_info=True)
-            failed.append(raw)
-            continue
-        moved.append({"from": "/".join(parts),
-                      "to": "/".join(dest_parts + (source.name,))})
+            pdf_tools.combine(paths, tmp)
+            if position:
+                tmp.write_bytes(_add_page_numbers(BytesIO(tmp.read_bytes()), position).getvalue())
+        except ValueError as exc:
+            raise FilesError(str(exc))
 
-    ok = bool(moved) or not (conflicts or failed)
-    payload = {"ok": ok, "moved": moved, "conflicts": conflicts, "failed": failed}
-    if conflicts and not moved:
-        payload["msg"] = "Already in that folder: " + ", ".join(conflicts)
-        return jsonify(payload), 409
-    return jsonify(payload)
+    done = case_files.receive(get_app_db(), FS_ROOT, g.current_user, save, folder / f"{name}.pdf",
+                              choice=_files_choice(data.get("choice")), kind="Combine")
+    _files_done("combine", (rels, done["rel"]))
+    return done
 
 
-@app.get("/api/files/zip")
-@require_login_api
+@app.route("/api/files/zip", methods=["GET", "POST"])
+@_files_api
 def api_files_zip():
-    """Download a folder, or a selection, as one ZIP.
-
-    ``path`` zips a single folder; repeated ``rel`` parameters zip a selection.
-    """
-    rels = [r for r in request.args.getlist("rel") if r.strip()]
-    single = (request.args.get("path") or "").strip()
-    if not rels and not single:
-        return jsonify({"ok": False, "msg": "Nothing to download."}), 400
-
-    try:
-        if single:
-            root, parts = _case_tree_path(single, min_depth=3)
-            roots = [root]
-            base = root.parent
-            archive_name = root.name
-        else:
-            roots = []
-            parts = ()
-            for r in rels:
-                target, parts = _case_tree_path(r, min_depth=4)
-                roots.append(target)
-            base = roots[0].parent
-            archive_name = base.name if len(roots) > 1 else roots[0].stem
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-
-    missing = [p for p in roots if not p.exists()]
-    if missing:
-        return jsonify({"ok": False, "msg": "Not found"}), 404
-
-    # Imported here, not at module scope: pdf_tools pulls in the optional PDF
-    # dependencies, and the app is meant to start without them.
-    from services import pdf_tools
-
-    zip_path = UPLOAD_SPOOL_DIR / f"files-{secrets.token_hex(8)}.zip"
-
-    @after_this_request
-    def _drop_archive(response):
-        with suppress(OSError):
-            zip_path.unlink()
-        return response
-
-    try:
-        count = pdf_tools.zip_tree(roots, zip_path, base)
-    except pdf_tools.ZipTooLargeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 413
-    except ValueError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    except OSError as exc:
-        log.error("Archive build failed: %s", exc, exc_info=True)
-        return jsonify({"ok": False, "msg": "Could not build the archive."}), 500
-
-    # A folder download is a bulk export of client files; leave a trail.
-    log.info("Archive of %d file(s) downloaded by %s: %s",
-             count, g.current_user["email"], "/".join(parts))
-    safe = secure_filename(archive_name) or "files"
-    return send_file(zip_path, as_attachment=True, download_name=f"{safe}.zip")
+    """A folder or a selection as one ZIP, sent while it is being made."""
+    rels = [r for r in request.values.getlist("rel") if r.strip()]
+    name, members = case_files.zip_members(FS_ROOT, rels)
+    _files_done(f"ZIP of {len(members)} file(s)", rels)
+    resp = Response(case_files.zip_stream(members), mimetype="application/zip")
+    resp.headers.set("Content-Disposition", "attachment", filename=f"{secure_filename(name) or 'files'}.zip")
+    resp.cache_control.no_store = True
+    return resp
 
 
-# Grid-view thumbnails are cached OUTSIDE FS_ROOT. The letterhead/vakalatnama
-# caches live in a ".thumbs" folder beside their source, which is fine there —
-# but a ".thumbs" directory inside a case would show up in the case's own
-# structure and in this very listing.
+# Pictures of first pages are kept outside FS_ROOT, so they never show up in a case.
 _FILES_THUMB_DIR = UPLOAD_SPOOL_DIR.parent / "files-thumbs"
 _FILES_THUMB_WIDTH = 320
 
 
 @app.get("/api/files/thumb")
-@require_login_api
+@_files_api
 def api_files_thumb():
-    """Cached thumbnail for a PDF or image in the case tree."""
-    try:
-        target, parts = _case_tree_path((request.args.get("rel") or "").strip(), min_depth=4)
-    except CaseTreeError as exc:
-        return jsonify({"ok": False, "msg": str(exc)}), 400
-    if not target.is_file() or target.is_symlink():
-        return jsonify({"ok": False, "msg": "Not found"}), 404
-
-    ext = target.suffix.lower().lstrip(".")
-    kind = "pdf" if ext == "pdf" else "image" if ext in {"png", "jpg", "jpeg"} else None
-    if kind is None:
-        return jsonify({"ok": False, "msg": "No preview for that type"}), 415
-
-    # Key on path + mtime, so replacing a file invalidates its thumbnail.
-    # The upstream helper keys on a DB row id, which these entries do not have.
-    try:
-        stamp = int(target.stat().st_mtime)
-    except OSError:
-        return jsonify({"ok": False, "msg": "Not found"}), 404
-    key = hashlib.sha256(f"{'/'.join(parts)}:{stamp}".encode()).hexdigest()[:32]
-
-    thumb = _get_or_create_thumbnail(target, _FILES_THUMB_DIR, key, kind,
-                                     width=_FILES_THUMB_WIDTH)
+    path, parts = case_files.resolve(FS_ROOT, request.args.get("rel", ""), firm=True)
+    if not path.is_file():
+        raise FilesError("That file is no longer there.", 404)
+    ext = case_files.extension(path.name)
+    kind = "pdf" if ext == "pdf" else "image" if ext in {"png", "jpg", "jpeg", "gif", "webp"} else None
+    # Named after the file and its time, so a new version gets a new picture.
+    key = hashlib.sha256(f"{'/'.join(parts)}:{path.stat().st_mtime_ns}".encode()).hexdigest()[:32]
+    thumb = kind and _get_or_create_thumbnail(path, _FILES_THUMB_DIR, key, kind, width=_FILES_THUMB_WIDTH)
     if not thumb:
-        return jsonify({"ok": False, "msg": "Preview unavailable"}), 415
+        raise FilesError("No picture for this file.", 415)
     resp = send_file(thumb, mimetype="image/png", conditional=True)
+    resp.cache_control.public = None
     resp.cache_control.private = True
     resp.cache_control.max_age = STATIC_MAX_AGE
     return resp

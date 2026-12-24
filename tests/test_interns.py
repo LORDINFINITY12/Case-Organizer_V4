@@ -224,9 +224,9 @@ class TestAccess:
         assert 'href="/interns"' not in intern_client.get("/").get_data(as_text=True)
 
 
-def test_schema_is_v12(db):
+def test_schema_is_current(db):
     row = db.execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
-    assert row["value"] == "12"
+    assert row["value"] == "13"
 
 
 @pytest.fixture()

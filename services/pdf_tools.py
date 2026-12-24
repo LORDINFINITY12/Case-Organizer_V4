@@ -6,6 +6,7 @@ start even if PDF tooling deps are not installed yet.
 
 from __future__ import annotations
 
+import io
 import re
 import shutil
 import subprocess
@@ -1192,54 +1193,54 @@ def zip_paths(paths: list[Path], zip_path: Path) -> None:
             zipf.write(path, arcname=path.name)
 
 
-class ZipTooLargeError(ValueError):
-    """The selection is larger than :data:`MAX_ZIP_BYTES`."""
-
-    def __init__(self, total: int) -> None:
-        self.total = total
-        super().__init__(
-            f"Selection is {total / (1024 * 1024):.0f} MB; the archive limit is "
-            f"{MAX_ZIP_BYTES // (1024 * 1024)} MB. Select fewer items."
-        )
+_PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif", ".tiff"}
 
 
-def zip_tree(roots: list[Path], zip_path: Path, base: Path) -> int:
-    """Archive *roots* (files or directories) preserving paths relative to *base*.
+def _picture_pages(path: Path) -> io.BytesIO:
+    """A picture as A4 pages, one per frame, upright and as large as fits."""
+    from PIL import Image, ImageOps, ImageSequence
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
 
-    Distinct from :func:`zip_paths`, which flattens everything to ``path.name``.
-    A case folder zipped flat would lose its structure and silently drop one of
-    two identically-named files living in different sub-folders, so the Files
-    page needs the relative form.
+    out = io.BytesIO()
+    page = canvas.Canvas(out)
+    with Image.open(path) as image:
+        frames = ImageSequence.Iterator(image) if path.suffix.lower() in {".tif", ".tiff"} else [image]
+        for frame in frames:
+            picture = ImageOps.exif_transpose(frame).convert("RGB")
+            width, height = landscape(A4) if picture.width > picture.height else A4
+            scale = min(width / picture.width, height / picture.height)
+            w, h = picture.width * scale, picture.height * scale
+            page.setPageSize((width, height))
+            page.drawImage(ImageReader(picture), (width - w) / 2, (height - h) / 2, w, h)
+            page.showPage()
+    page.save()
+    out.seek(0)
+    return out
 
-    Symlinks are skipped: following one could pull in a file from outside the
-    tree the caller validated.  Returns the number of files written.
+
+def combine(paths: list[Path], output: Path) -> None:
+    """Join PDFs and pictures, in order.  Raises ValueError naming a bad file.
+
+    A file that cannot be read stops the whole thing: a bundle with a missing
+    annexure is worse than no bundle.
     """
-    members: list[tuple[Path, str]] = []
-    total = 0
-    for root in roots:
-        if root.is_symlink():
-            continue
-        if root.is_file():
-            candidates = [root]
-        else:
-            candidates = [p for p in sorted(root.rglob("*")) if p.is_file()]
-        for path in candidates:
-            if path.is_symlink():
-                continue
-            try:
-                total += path.stat().st_size
-                arcname = path.relative_to(base).as_posix()
-            except (OSError, ValueError):
-                continue
-            members.append((path, arcname))
+    from pypdf import PdfReader, PdfWriter
 
-    if not members:
-        raise ValueError("Nothing to archive.")
-    if total > MAX_ZIP_BYTES:
-        raise ZipTooLargeError(total)
-
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zipf:
-        for path, arcname in members:
-            zipf.write(path, arcname=arcname)
-    return len(members)
+    writer = PdfWriter()
+    for path in paths:
+        kind = path.suffix.lower()
+        if kind != ".pdf" and kind not in _PICTURES:
+            raise ValueError(f"“{path.name}” is not a PDF or a picture.")
+        try:
+            reader = PdfReader(path if kind == ".pdf" else _picture_pages(path))
+            locked = reader.is_encrypted and not reader.decrypt("")
+            if not locked:
+                writer.append(reader, import_outline=False)
+        except Exception as exc:
+            raise ValueError(f"“{path.name}” is damaged and cannot be combined.") from exc
+        if locked:
+            raise ValueError(f"“{path.name}” is locked with a password.")
+    with output.open("wb") as fh:
+        writer.write(fh)

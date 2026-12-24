@@ -1,0 +1,184 @@
+{# The case note, to read and to edit. Used by the home page and Files;
+   bindGlobalNotesModalHandlers() in main.js runs it. #}
+  <!-- Global modal for Note.json view/edit -->
+  <div class="modal" id="notesModal" hidden aria-hidden="true">
+      <div class="modal-content">
+          <div class="modal-head">
+              <h3 id="notesTitle">Case Notes (Note.json)</h3>
+              <button class="btn-ghost" id="notesClose" aria-label="Close">✕</button>
+          </div>
+          <div id="notesDisplay" class="notes-display"></div>
+
+          <div id="notesFormsMount"></div>
+
+          <template id="notesCaseFormTemplate">
+          <form id="notesCaseForm" class="notes-form" hidden>
+            <div class="note-section">
+              <h4>Parties</h4>
+              <div class="note-grid">
+                <label class="note-field">
+                  <span>Petitioner Name</span>
+                  <input id="note-case-pn" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>Respondent Name</span>
+                  <input id="note-case-rn" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>Petitioner Address</span>
+                  <input id="note-case-pa" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>Respondent Address</span>
+                  <input id="note-case-ra" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>Petitioner Contact</span>
+                  <input id="note-case-pc" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>Respondent Contact</span>
+                  <input id="note-case-rc" type="text" autocomplete="off">
+                </label>
+                <label class="note-field note-field-wide">
+                  <span>Case Name (auto — renames the case folder when saved)</span>
+                  <input id="note-case-name-preview" type="text" disabled>
+                </label>
+                <div class="note-field note-field-wide">
+                  <span>We’re Representing</span>
+                  <input type="hidden" id="note-case-party">
+                  <div class="op-tabs" role="tablist">
+                    <button type="button" class="op-tab" data-value="Petitioner" role="tab" aria-selected="false">Petitioner</button>
+                    <button type="button" class="op-tab" data-value="Respondent" role="tab" aria-selected="false">Respondent</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="note-section">
+              <h4>Classification</h4>
+              <div class="note-grid">
+                <label class="note-field">
+                  <span>Case Category</span>
+                  <select id="note-case-category" autocomplete="off">
+                    <option value="">Case Category</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="note-section">
+              <h4>Original Court</h4>
+              <div class="note-grid">
+                <label class="note-field">
+                  <span>State</span>
+                  <input id="note-case-origin-state" type="text" autocomplete="off">
+                </label>
+                <label class="note-field">
+                  <span>District</span>
+                  <input id="note-case-origin-district" type="text" autocomplete="off">
+                </label>
+                <label class="note-field note-field-wide">
+                  <span>Court / Forum</span>
+                  <div id="note-case-origin-forum-host"></div>
+                </label>
+              </div>
+            </div>
+
+            <div class="note-section">
+              <h4>Current Forum / Place</h4>
+              <div class="note-grid">
+                <label class="note-field">
+                  <span>Status</span>
+                  <select id="note-case-current-status" autocomplete="off">
+                    <option>Same as Original</option>
+                    <option>Transferred</option>
+                    <option>To be transferred</option>
+                    <option>In Appeal</option>
+                  </select>
+                </label>
+              </div>
+              <div id="note-case-current-extra"></div>
+            </div>
+
+            <div class="note-section">
+              <h4>Additional Notes</h4>
+              <div class="note-wide-wrap">
+                <button type="button" class="note-resize-left" data-resize-left aria-label="Resize note area from left edge"></button>
+                <textarea id="note-case-additional" rows="4" class="note-wide"></textarea>
+              </div>
+            </div>
+          </form>
+          </template>
+
+          <template id="notesCaseLawFormTemplate">
+          <form id="notesCaseLawForm" class="notes-form" hidden>
+            <div class="note-grid">
+              <label class="note-field">
+                <span>Petitioner</span>
+                <input id="note-cl-petitioner" type="text" autocomplete="off">
+              </label>
+              <label class="note-field">
+                <span>Respondent</span>
+                <input id="note-cl-respondent" type="text" autocomplete="off">
+              </label>
+
+              <label class="note-field">
+                <span>Court / Forum</span>
+                <select id="note-cl-court-type">
+                  <option value="">Choose Court/Forum</option>
+                </select>
+              </label>
+              <label class="note-field">
+                <span>Court Name</span>
+                <div id="note-cl-court-name-container" data-input-id="note-cl-court-name"></div>
+              </label>
+
+              <label class="note-field">
+                <span>Decision Year</span>
+                <input id="note-cl-year" type="number" inputmode="numeric" autocomplete="off">
+              </label>
+              <label class="note-field">
+                <span>Primary Classification</span>
+                <select id="note-cl-primary">
+                  <option value="">Primary Type</option>
+                </select>
+              </label>
+              <label class="note-field">
+                <span>Case Type</span>
+                <select id="note-cl-type" disabled>
+                  <option value="">Case Type</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="note-section citations-section">
+              <h4>Citations</h4>
+              <div id="note-cl-legacy-citation" class="note-legacy-citation" hidden>
+                <span class="note-label">Legacy Citation:</span>
+                <span id="note-cl-legacy-citation-text"></span>
+              </div>
+              <div class="citations-row-wrapper">
+                <div id="note-cl-citations-list" class="citations-list"></div>
+                <button type="button" id="note-cl-add-citation" class="cite-add-btn" title="Add Citation">+</button>
+              </div>
+            </div>
+
+            <div class="note-section">
+              <h4>Brief / Notes</h4>
+              <div class="note-wide-wrap">
+                <button type="button" class="note-resize-left" data-resize-left aria-label="Resize note area from left edge"></button>
+                <textarea id="note-cl-note" rows="6" class="note-wide"></textarea>
+              </div>
+            </div>
+          </form>
+          </template>
+
+          <textarea id="notesEditor" class="notes-editor" spellcheck="false"></textarea>
+          <div class="modal-actions">
+              <button id="editNotesBtn" class="btn-secondary">Edit</button>
+              <button id="saveNotesBtn" class="btn-primary" hidden>Save</button>
+              <button id="cancelNotesBtn" class="btn-ghost" hidden>Back</button>
+          </div>
+      </div>
+  </div>

@@ -14,7 +14,7 @@ from services.settings import settings_manager
 
 
 # Global schema version for the application database.
-_SCHEMA_VERSION = 12
+_SCHEMA_VERSION = 13
 
 # Reserved internal account used as the sender of automated notifications
 # (e.g. calendar reminder inbox messages posted from the scheduler thread).
@@ -98,6 +98,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if current_version < 12:
         _migrate_to_v12(conn)
         current_version = 12
+
+    if current_version < 13:
+        _migrate_to_v13(conn)
+        current_version = 13
 
     if current_version != _SCHEMA_VERSION:
         # Placeholder for future migrations.
@@ -886,6 +890,79 @@ def _migrate_to_v12(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '12') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+
+
+def _migrate_to_v13(conn: sqlite3.Connection) -> None:
+    """What the disk cannot remember about case files (see services/files.py).
+
+    ``rel`` is always a path under FS_ROOT and follows the file when it moves,
+    into the bin and back.  These tables only add to what the store holds:
+    without them every file is still there and still opens.
+    """
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS file_meta (
+            rel       TEXT PRIMARY KEY,
+            added_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            added_at  TEXT
+        );
+        CREATE TABLE IF NOT EXISTS file_stars (
+            user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            rel      TEXT NOT NULL,
+            PRIMARY KEY (user_id, rel)
+        );
+        CREATE TABLE IF NOT EXISTS file_versions (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            rel          TEXT NOT NULL,
+            token        TEXT NOT NULL,
+            name         TEXT NOT NULL,
+            size         INTEGER NOT NULL,
+            mtime        INTEGER NOT NULL,
+            added_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            added_at     TEXT,
+            replaced_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            replaced_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_versions_rel ON file_versions(rel);
+
+        CREATE TABLE IF NOT EXISTS file_activity (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            rel      TEXT NOT NULL,
+            user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            action   TEXT NOT NULL,
+            detail   TEXT NOT NULL DEFAULT '',
+            at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_file_activity_rel ON file_activity(rel);
+
+        CREATE TABLE IF NOT EXISTS bin_items (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            token       TEXT NOT NULL UNIQUE,
+            name        TEXT NOT NULL,
+            rel         TEXT NOT NULL,
+            is_dir      INTEGER NOT NULL,
+            files       INTEGER NOT NULL DEFAULT 0,
+            size        INTEGER NOT NULL DEFAULT 0,
+            deleted_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            deleted_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            hearings    TEXT NOT NULL DEFAULT '[]'
+        );
+
+        CREATE TABLE IF NOT EXISTS file_ops (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind         TEXT NOT NULL,
+            needs_admin  INTEGER NOT NULL DEFAULT 0,
+            undone       INTEGER NOT NULL DEFAULT 0,
+            steps        TEXT NOT NULL,
+            created_at   TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('schema_version', '13') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
 
