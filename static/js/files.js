@@ -728,6 +728,11 @@
   document.addEventListener('click', (e) => { if (!menuEl.contains(e.target)) closeMenu(); }, true);
   bodyEl.addEventListener('scroll', () => { if (!phone.matches) closeMenu(); }, { passive: true });
 
+  function casePage(rel) {
+    const [year, month, name] = rel.split('/');
+    location.href = `/case?${new URLSearchParams({ year, month, case: name })}`;
+  }
+
   function menuFor() {
     const its = chosen();
     const one = its.length === 1 ? its[0] : null;
@@ -746,6 +751,7 @@
     const typeDir = one?.kind === 'dir' && depth === 4;
     return [
       one && { icon: one.kind === 'dir' ? 'fa-folder-open' : 'fa-eye', label: 'Open', key: 'Enter', run: () => openItem(one) },
+      one && theCase && { icon: 'fa-briefcase', label: 'Open Case Page', run: () => casePage(one.rel) },
       one && theCase && { icon: 'fa-note-sticky', label: 'View / Edit Note', run: () => openNote(one.rel) },
       !shelf && { icon: 'fa-download', label: 'Download', run: download },
       '-',
@@ -768,6 +774,7 @@
     const can = S.view === 'folder' && inCase(S.path);
     return [
       ...newMenu(),
+      can && { icon: 'fa-briefcase', label: 'Open Case Page', run: () => casePage(S.path) },
       '-',
       can && { icon: 'fa-paste', label: 'Paste', key: 'Ctrl+V', off: !S.clip, run: paste },
       { icon: 'fa-check-double', label: 'Select All', key: 'Ctrl+A', run: selectAll },

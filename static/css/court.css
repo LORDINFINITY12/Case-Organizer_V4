@@ -1,0 +1,123 @@
+/* The case page, and court details on the home page.  Cards, buttons, boxes and
+   windows are the app's own, from style.css; the message at the bottom is the
+   Files page's. */
+
+.ct-page, .ct-next, .ct-quick, .ct-grid { --line: var(--input-border, #e6e8ef); }
+:root[data-theme="dark"] :is(.ct-page, .ct-next, .ct-quick, .ct-grid) { --line: #2a3040; }
+
+.ct-page { max-width: 1500px; margin: 0 auto; padding: 24px 28px 90px; }
+.ct-page [hidden], .ct-next[hidden] { display: none !important; }
+.ct-page button { font-family: inherit; }
+#case-body { display: grid; gap: 18px; }
+.ct-toast { position: fixed; }
+
+.ct-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.ct-head-text { min-width: 0; }
+.ct-head h1 { margin: 0; font-size: 26px; font-weight: 600; overflow-wrap: anywhere; }
+.ct-head p { margin: 6px 0 0; color: var(--muted); white-space: pre-wrap; }
+.ct-actions { display: flex; flex: none; flex-wrap: wrap; gap: 10px; }
+.ct-actions > *, .ct-card-head > :not(h2) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    box-sizing: border-box;
+    height: 42px;
+    padding: 0 16px;
+    font-size: 14px;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.ct-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.ct-card { padding: 18px 20px; min-width: 0; }
+.ct-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; margin-bottom: 8px; }
+.ct-card-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.ct-empty { margin: 6px 0 8px; color: var(--muted); }
+
+.ct-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.ct-table th { padding: 6px 14px 8px 0; color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; white-space: nowrap; }
+.ct-table td { padding: 11px 14px 11px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ct-table td b { font-weight: 600; }
+.ct-table td.is-empty { color: var(--muted); }
+.ct-table .ct-tail { width: 1%; padding-right: 0; text-align: right; white-space: nowrap; }
+.ct-table tr.is-link { cursor: pointer; }
+.ct-table tr.is-link:hover td { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.ct-table tr.is-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ct-soon { color: var(--accent); }
+.ct-table .icon-btn, .ct-quick .icon-btn { color: inherit; }
+.ct-table .icon-danger { color: #dc4848; }
+.ct-file { display: flex; align-items: center; gap: 12px; }
+.ct-file i { flex: none; width: 18px; font-size: 18px; text-align: center; color: var(--muted); }
+.ct-file.is-pdf i { color: #ea4335; }
+.ct-file.is-doc i { color: #4285f4; }
+.ct-file.is-sheet i { color: #34a853; }
+.ct-file.is-image i { color: #e8710a; }
+.ct-file.is-media i { color: #a56eea; }
+.ct-file b { display: block; font-weight: 400 !important; }
+.ct-file small { color: var(--muted); font-size: 12px; }
+.ct-table.is-files td:nth-child(2), .ct-table:not(.is-filings, .is-files) td:first-child { white-space: nowrap; }
+
+/* ---- the two windows ---- */
+.ct-grid { gap: 14px; padding: 2px; }
+.ct-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ct-label { color: var(--muted); font-size: 12px; font-weight: 400; }
+.ct-grid .ct-field input[type="text"], .ct-grid .ll-dropdown-trigger { box-sizing: border-box; width: 100%; height: 44px; font-size: 15px; }
+.ct-grid .date-in-wrap { width: 100%; }
+.ct-known {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px 18px;
+    padding: 14px 16px;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.ct-known[hidden] { display: none; }
+.ct-known .ct-label, .ct-quick .ct-label { display: block; margin-bottom: 3px; }
+.ct-known b, .ct-quick b { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.ct-wrong { margin: 12px 2px 0; color: #dc4848; }
+:root[data-theme="dark"] :is(.ct-wrong, .ct-table .icon-danger) { color: #ff8a8a; }
+
+/* ---- home page ---- */
+.ct-next { margin-top: 18px; padding: 18px 20px; }
+#form-host:not(:empty) + .ct-next { display: none; }        /* an open form has the space */
+.ct-caselink { color: inherit; text-decoration: none; }
+:root[data-theme="dark"] .ct-caselink { color: inherit; }
+.ct-more { display: block; margin: 10px auto 0; }
+.ct-peek { order: -1; }
+.ct-quick { flex: 0 0 100%; box-sizing: border-box; padding: 14px 0 4px; border-top: 1px solid var(--line); cursor: default; font-weight: 400; }
+.ct-quick-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+.ct-quick .is-empty b { color: var(--muted); font-weight: 400; }
+
+@media (max-width: 1000px) {
+    .ct-pair { grid-template-columns: minmax(0, 1fr); }
+    .ct-head { flex-direction: column; align-items: stretch; }
+}
+@media (max-width: 767px) {
+    .ct-page { padding: 16px 12px 110px; }
+    .ct-head h1 { font-size: 21px; }
+    .ct-head .ct-actions { display: grid; grid-template-columns: 1fr 1fr; }
+    .ct-head .ct-actions > :last-child { grid-column: 1 / -1; }
+    .ct-toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+    .ct-grid { grid-template-columns: minmax(0, 1fr); }
+    .result-item.case-result:has(> .ct-quick) { flex-wrap: nowrap; }        /* the row stacks here */
+    .ct-peek { order: 0; }                       /* the buttons start at the left: keep the menu first */
+    .result-item.case-result > .ct-quick { flex: none; width: 100%; }
+    .ct-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ct-quick .ct-actions > * { flex: 1 1 40%; }
+
+    /* each row a block, its headings beside the values */
+    .ct-table thead { display: none; }
+    .ct-table, .ct-table tbody { display: block; }
+    .ct-table tr { position: relative; display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--line); }
+    .ct-table td { display: grid; grid-template-columns: 96px minmax(0, 1fr); padding: 0; border: 0; white-space: normal !important; }
+    .ct-table td::before { content: attr(data-label); color: var(--muted); font-size: 12px; line-height: 20px; }
+    .ct-table td.is-empty { display: none; }
+    .ct-table td:first-child { display: block; font-size: 15px; }
+    .ct-page .ct-table td:nth-child(-n+2):not(.ct-tail) { padding-right: 98px; }      /* beside the buttons */
+    .ct-page .ct-table.is-files td:nth-child(-n+2):not(.ct-tail) { padding-right: 52px; }
+    .ct-table td:first-child::before { content: none; }
+    .ct-table .ct-tail { position: absolute; top: 8px; right: 0; display: block; width: auto; }
+    .ct-table .ct-tail::before { content: none; }
+}

@@ -676,3 +676,9 @@ body.cal-resizing {
     .cal-undo-btn { min-height: 38px; padding: 0 16px; }
     .cal-undo-close { width: 38px; height: 38px; }
 }
+
+/* Court details of a hearing, inside the event window */
+.ev-court { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ev-court[hidden], .ev-court [hidden] { display: none; }
+.ev-court > * { margin: 0; min-width: 0; }
+.ev-court input { box-sizing: border-box; }

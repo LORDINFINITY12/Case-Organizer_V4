@@ -3452,6 +3452,17 @@ def _case_note(folder: Path) -> Dict[str, Any]:
     return note if isinstance(note, dict) else {}
 
 
+@app.get("/case")
+@require_login
+def case_page():
+    try:
+        case = _case_from(request.args)
+    except court.CourtError:
+        flash("That case is no longer there. It may have been renamed or deleted.", "error")
+        return redirect(url_for("home"))
+    return render_template("case.html", case=case)
+
+
 @app.get("/api/case")
 @require_login_api
 def api_case():
@@ -3467,7 +3478,7 @@ def api_case():
 
     events = cal.case_timeline(conn, *case)
     upcoming = court.next_hearings(conn, date.today().isoformat(), case)
-    files = case_files.recent(conn, FS_ROOT, g.current_user, limit=8, only=folder)
+    files = case_files.recent(conn, FS_ROOT, g.current_user, limit=6, only=folder)
     return jsonify({
         "ok": True,
         "year": case[0], "month": case[1], "case": case[2], "rel": "/".join(case),

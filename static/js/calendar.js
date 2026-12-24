@@ -295,6 +295,13 @@
     renderMonthGrid();
   }
 
+  /** "Item 14 · SLP (Crl.) 678/2026 · Supreme Court of India · Room 3", as HTML. */
+  function courtLine(ev) {
+    const c = ev.court || {};
+    return [ev.item_no && `Item ${ev.item_no}`, c.case_no || (c.diary_no && `Diary ${c.diary_no}`), c.court,
+      ev.court_room && `Room ${ev.court_room}`].filter(Boolean).map(esc).join(' · ');
+  }
+
   /* ---------- day agenda ---------- */
 
   function eventActions(ev) {
@@ -304,6 +311,11 @@
       `data-act="${act}" data-event-id="${ev.id}" title="${label}">` +
       `<i class="fa-solid ${icon}"></i></button>`;
     let html = '';
+    if (ev.case_name) {
+      const c = new URLSearchParams({ year: ev.case_year, month: ev.case_month, case: ev.case_name });
+      html += `<a class="btn-ghost cal-act" href="/case?${esc(c.toString())}" title="Open Case" ` +
+        'aria-label="Open Case"><i class="fa-solid fa-briefcase"></i></a>';
+    }
     if (ev.event_type === 'hearing' && ev.status === 'pending') {
       html += btn('appear', 'fa-gavel', 'Record appearance');
     }
@@ -345,12 +357,14 @@
       bits.push(`<span class="cal-assigned">→ ${esc(ev.assignees.map((a) => a.email).join(', '))}</span>`);
     }
     if (ev.outcome) bits.push(esc(ev.outcome));
+    const court = courtLine(ev);
     return `<div class="agenda-item agenda-item--${ev.event_type}" data-event-id="${ev.id}">
       <div class="agenda-item-main">
         <a href="#" class="agenda-case" data-act="timeline"
            data-year="${esc(ev.case_year)}" data-month="${esc(ev.case_month)}"
            data-case="${esc(ev.case_name)}">${esc(ev.case_name)}</a>
         <span class="agenda-meta">${esc(ev.case_year)}/${esc(ev.case_month)}${bits.length ? ' · ' + bits.join(' · ') : ''}</span>
+        ${court ? `<span class="agenda-meta">${court}</span>` : ''}
       </div>
       ${eventActions(ev)}
     </div>`;
@@ -388,6 +402,7 @@
 
   function timelineItem(ev) {
     const bits = [];
+    if (courtLine(ev)) bits.push(courtLine(ev));
     if (ev.purpose) bits.push(esc(ev.purpose));
     if (ev.title && ev.title !== 'Hearing' && ev.title !== 'Appearance') bits.push(esc(ev.title));
     if (ev.status !== 'pending') bits.push(`<em>${esc(ev.status)}</em>`);
@@ -534,7 +549,7 @@
 
   /* ---------- chained case pickers (year -> month -> case) ---------- */
 
-  function initCasePicker(prefix, onPick) {
+  function initCasePicker(prefix, onPick, onChange) {
     const yearSel = $id(`${prefix}-year`);
     const monthSel = $id(`${prefix}-month`);
     const caseSel = $id(`${prefix}-case`);
@@ -575,6 +590,12 @@
         onPick(yearSel.value, monthSel.value, caseSel.value);
       }
     });
+
+    /* What the lists hold now, however they came to hold it. */
+    const settled = () => { if (typeof onChange === 'function') onChange(yearSel.value, monthSel.value, caseSel.value); };
+    caseSel.addEventListener('change', settled);
+    monthSel.addEventListener('change', settled);
+    yearSel.addEventListener('change', settled);
 
     const yearsReady = loadYears();
     return {
@@ -654,10 +675,57 @@
         : 'One-time — fixed at the time above.';
     }
   }
+  /* ---------- court details of a hearing ---------- */
+
+  let filings = null;               // of the case picked; null until they have loaded
+  let filingsAsked = 0;
+
+  function showFiling(bench) {
+    const f = (filings || []).find((x) => String(x.id) === $id('ev-filing').value);
+    const known = $id('ev-court-known');
+    known.textContent = f ? [f.court, f.case_no, f.diary_no && `Diary ${f.diary_no}`, f.cnr && `CNR ${f.cnr}`].filter(Boolean).join(' · ') : '';
+    known.hidden = !known.textContent;
+    $id('ev-bench').value = bench || (f ? f.bench : '');
+  }
+
+  /** The filings of a case; the newest is chosen for a new hearing. */
+  async function loadFilings(year, month, caseName, existing) {
+    const mine = ++filingsAsked;
+    filings = null;
+    const sel = $id('ev-filing');
+    sel.innerHTML = '<option value="">Not in a filing</option>';
+    sel.value = '';
+    showFiling();
+    if (!year || !month || !caseName) return;
+    const data = await api(`/api/case?${new URLSearchParams({ year, month, case: caseName })}`);
+    if (mine !== filingsAsked || !data.ok) return;     // another case was picked meanwhile
+    filings = data.filings;
+    filings.forEach((f) => {
+      const o = document.createElement('option');
+      o.value = f.id; o.textContent = f.label; sel.appendChild(o);
+    });
+    sel.value = String((existing ? existing.filing_id : filings[0]?.id) || '');
+    showFiling(existing && existing.bench);
+  }
+
+  function courtPayload() {
+    const f = (filings || []).find((x) => String(x.id) === $id('ev-filing').value);
+    const bench = $id('ev-bench').value.trim();
+    return {
+      // Unknown filings are left for the server to settle, never cleared.
+      ...(filings ? { filing_id: $id('ev-filing').value } : {}),
+      item_no: $id('ev-item').value,
+      court_room: $id('ev-room').value,
+      ...(filings || bench ? { bench: f && bench === f.bench ? '' : bench } : {}),
+    };
+  }
+  $id('ev-filing')?.addEventListener('change', () => showFiling());
+
   function syncEventTypeFields() {
     const t = $id('ev-type').value;
     $id('ev-purpose-field').hidden = t !== 'hearing';
     $id('ev-title-field').hidden = t === 'hearing';
+    $id('ev-court-field').hidden = t !== 'hearing';
     // Explicit recurrence selector is for meetings only.
     const isMeeting = (t === 'meeting');
     $id('ev-recur-field').hidden = !isMeeting;
@@ -833,13 +901,18 @@
     syncEventTypeFields();
 
     if (!eventPicker) {
-      eventPicker = initCasePicker('ev');
+      eventPicker = initCasePicker('ev', null, (y, m, c) => loadFilings(y, m, c));
       wireCaseSearch('ev-case-q', 'ev-case-q-btn', 'ev-case-results',
-        (y, m, c) => eventPicker.set(y, m, c));
+        (y, m, c) => { eventPicker.set(y, m, c); loadFilings(y, m, c); });
     }
     const evSearch = $id('ev-case-q').parentElement;
     $id('ev-case-q').value = '';
     $id('ev-case-results').hidden = true;
+    $id('ev-item').value = existing ? (existing.item_no || '') : '';
+    $id('ev-room').value = existing ? (existing.court_room || '') : '';
+    const at = existing || {};
+    const at0 = existing ? null : eventPicker.get();       // the lists keep the last case picked
+    await loadFilings(at.case_year || at0?.year, at.case_month || at0?.month, at.case_name || at0?.case, existing);
     if (existing) {
       await eventPicker.set(existing.case_year, existing.case_month, existing.case_name);
       eventPicker.lock(true);
@@ -878,6 +951,7 @@
       recur_until: freq ? (inToIso($id('ev-recur-until').value) || null) : null,
       reminders: $id('ev-reminders-field').hidden ? [] : collectReminders(),
     };
+    if (evType === 'hearing') Object.assign(payload, courtPayload());
     let data;
     if (editing) {
       payload.status = $id('ev-status').value;

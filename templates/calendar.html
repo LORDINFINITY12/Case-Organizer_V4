@@ -219,6 +219,22 @@
             {% for p in hearing_purposes %}<option value="{{ p }}"></option>{% endfor %}
           </datalist>
         </label>
+        <!-- Court details of a hearing. The filing brings the numbers; the rest is the day's. -->
+        <div class="full-span ev-court" id="ev-court-field" hidden>
+          <label class="cal-field full-span">Filing
+            <select id="ev-filing"><option value="">Not in a filing</option></select>
+          </label>
+          <p class="cal-auto-note full-span" id="ev-court-known" aria-live="polite" hidden></p>
+          <label class="cal-field">Item No.
+            <input type="text" id="ev-item" maxlength="40" autocomplete="off" />
+          </label>
+          <label class="cal-field">Court Room
+            <input type="text" id="ev-room" maxlength="60" autocomplete="off" />
+          </label>
+          <label class="cal-field full-span">Bench
+            <input type="text" id="ev-bench" maxlength="300" autocomplete="off" />
+          </label>
+        </div>
         <label class="cal-field full-span" id="ev-status-field" hidden>Status
           <select id="ev-status">
             <option value="pending">Pending</option>

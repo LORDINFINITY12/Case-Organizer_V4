@@ -327,3 +327,38 @@ def test_a_database_from_4_12_is_brought_up(tmp_path):
     D._ensure_schema(conn)
     assert court.add(conn, KEY, SLP) == 1
     assert court.next_hearings(conn, SOON)[0]["court"]["case_no"] == SLP["case_no"]
+
+
+class TestPages:
+    def test_a_case_has_a_page(self, staff):
+        r = staff.get("/case", query_string=CASE)
+        assert r.status_code == 200 and b"Alpha v. Beta" in r.data
+
+    @pytest.mark.parametrize("case", [{**CASE, "case": "Nobody v. None"}, {**CASE, "year": ".."}, {}])
+    def test_a_case_that_is_not_there_goes_home(self, staff, case):
+        r = staff.get("/case", query_string=case)
+        assert r.status_code == 302 and r.headers["Location"] == "/"
+
+    def test_an_intern_has_no_case_page(self, staff, test_user, db):
+        db.execute("UPDATE users SET role = 'intern' WHERE id = ?", (test_user.id,))
+        db.commit()
+        with staff.session_transaction() as sess:
+            sess["user_role"] = "intern"
+        r = staff.get("/case", query_string=CASE)
+        assert r.status_code in (302, 403) and b"case-page" not in r.data
+
+    def test_a_name_cannot_carry_markup(self, staff, root):
+        name = "A' onload=1 & B v. C"
+        (root / "2026/Jun" / name).mkdir()
+        r = staff.get("/case", query_string={**CASE, "case": name})
+        assert r.status_code == 200 and b'data-case="A&#39; onload=1 &amp; B v. C"' in r.data
+
+
+def test_the_digest_says_where_a_hearing_is(staff, db):
+    from services.digest import build_digest_body, build_digest_pdf, collect_digest_data
+
+    add(staff, **SLP)
+    hearing(staff, on=date.today().isoformat(), item_no="14", court_room="3", purpose="Arguments")
+    data = collect_digest_data(db, date.today())
+    assert "Arguments, Item 14, SLP (Crl.) 678/2026, Supreme Court of India, Room 3" in build_digest_body(data, date.today())
+    assert build_digest_pdf(data, date.today())[:4] == b"%PDF"

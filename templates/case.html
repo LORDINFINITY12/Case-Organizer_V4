@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark">
+  <script nonce="{{ csp_nonce }}">
+      (function () {
+          try {
+              const KEY = 'caseOrg.theme';
+              const saved = localStorage.getItem(KEY);
+              const wantsDark = saved ? (saved === 'dark')
+                  : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+              const defaultDark = true;
+              const useDark = saved ? (saved === 'dark') : defaultDark || wantsDark;
+              if (useDark) document.documentElement.setAttribute('data-theme', 'dark');
+          } catch (e) {}
+      })();
+  </script>
+  <title>{{ case[2] }} – Case Organizer</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <link rel="stylesheet" href="{{ static_url('css/style.css') }}" />
+  <link rel="stylesheet" href="{{ static_url('css/files.css') }}" />
+  <link rel="stylesheet" href="{{ static_url('css/court.css') }}" />
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/Case_Organizer_logo.png') }}" />
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {% include '_pwa_head.html' %}
+</head>
+<body data-role="{{ current_user.role if current_user else '' }}">
+  <div class="app-shell">
+    <header class="topbar">
+      <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
+      <div class="spacer"></div>
+      {% if current_user %}
+        <div class="user" data-user-menu>
+          <span class="user-menu-toggle"
+                role="button"
+                tabindex="0"
+                data-user-menu-toggle
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Toggle account menu"
+                title="Account menu">
+            <span class="user-email-display">{{ current_user.email }}</span>
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </span>
+          <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
+            {% include "_user_menu.html" %}
+          </div>
+        </div>
+      {% endif %}
+      <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+        <i class="fa-solid fa-moon"></i>
+      </button>
+      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout" title="Logout">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </form>
+    </header>
+
+    <main class="ct-page" id="case-page" data-year="{{ case[0] }}" data-month="{{ case[1] }}" data-case="{{ case[2] }}">
+      {% include "_flash.html" %}
+      <div id="case-body" aria-live="polite"></div>
+      <div class="files-toast ct-toast" id="case-toast" role="status" aria-live="polite" hidden></div>
+    </main>
+  </div>
+
+  <!-- The Manage Case form opens in here. -->
+  <div class="modal files-form-modal" id="files-form" hidden role="dialog" aria-modal="true" aria-labelledby="files-form-title">
+    <div class="modal-content is-wide">
+      <div class="modal-head">
+        <h3 id="files-form-title"></h3>
+        <button type="button" class="btn-ghost" id="files-form-close" aria-label="Close">✕</button>
+      </div>
+      <div id="form-host"></div>
+    </div>
+  </div>
+
+  {% include "_notes_modal.html" %}
+  {% include "_doc_viewer.html" %}
+
+  <div class="modal" id="confirmModal" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-content">
+      <div class="modal-head">
+        <h3 id="confirmTitle">Confirm Delete</h3>
+        <button class="btn-ghost" id="confirmClose" aria-label="Close">✕</button>
+      </div>
+      <div id="confirmText" style="padding: 6px 2px;"></div>
+      <div class="modal-actions">
+        <button id="confirmYes" class="btn-primary">Yes</button>
+        <button id="confirmNo" class="btn-ghost">No</button>
+      </div>
+    </div>
+  </div>
+
+  <script nonce="{{ csp_nonce }}">
+    window.CaseOrg = Object.assign(window.CaseOrg || {}, {
+      isAdmin: {{ (current_user and current_user.role == 'admin') | tojson }},
+      role: {{ (current_user.role if current_user else '') | tojson }},
+      userId: {{ (current_user.id if current_user else 0) | tojson }}
+    });
+  </script>
+  <script src="{{ static_url('js/main.js') }}"></script>
+  <script src="{{ static_url('js/court.js') }}"></script>
+  <script src="{{ static_url('js/case.js') }}"></script>
+</body>
+</html>

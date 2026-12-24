@@ -16,6 +16,7 @@ import sqlite3
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
+from services import court
 from services.db import open_app_db_direct
 from services.email import EmailConfigError, send_email
 
@@ -76,7 +77,8 @@ def collect_digest_data(conn: sqlite3.Connection, today: date) -> Dict[str, Any]
     def as_dicts(rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
         return [
             {**{k: row[k] for k in row.keys()},
-             "assignee_emails": assignee_emails.get(row["id"], [])}
+             "assignee_emails": assignee_emails.get(row["id"], []),
+             "court": court.for_hearing(conn, row)}
             for row in rows
         ]
 
@@ -105,10 +107,26 @@ def _case_ref(ev: Dict[str, Any]) -> str:
     return f"{ev['case_name']} ({ev['case_year']}/{ev['case_month']})"
 
 
+def _detail(ev: Dict[str, Any]) -> str:
+    """What a hearing is for and where it is listed; the title of anything else."""
+    if ev["event_type"] != "hearing":
+        return ev.get("title") or ""
+    filing = ev.get("court") or {}
+    diary = filing.get("diary_no")
+    parts = [
+        ev.get("purpose"),
+        ev.get("item_no") and f"Item {ev['item_no']}",
+        filing.get("case_no") or (diary and f"Diary {diary}"),
+        filing.get("court"),
+        ev.get("court_room") and f"Room {ev['court_room']}",
+    ]
+    return ", ".join(p for p in parts if p)
+
+
 def _line(ev: Dict[str, Any], today: date) -> str:
     kind = ev["event_type"].upper()
     parts = [f"  * [{kind}] {_case_ref(ev)}"]
-    detail = ev.get("purpose") if ev["event_type"] == "hearing" else ev.get("title")
+    detail = _detail(ev)
     if detail:
         parts.append(f"— {detail}")
     if ev["event_type"] in ("filing", "deadline", "task"):
@@ -265,11 +283,10 @@ def build_digest_pdf(
             r += 1
             continue
         for ev in events:
-            detail = ev.get("purpose") if ev["event_type"] == "hearing" else ev.get("title")
             rows.append([
                 P(ev["event_type"].upper()),
                 P(_case_ref(ev)),
-                P(detail or ""),
+                P(_detail(ev)),
                 P(_pdf_when(ev, today)),
                 P(", ".join(ev.get("assignee_emails") or [])),
             ])
