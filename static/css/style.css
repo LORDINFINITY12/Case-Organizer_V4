@@ -5218,3 +5218,9 @@ input[type="number"].year-input {
     .cc-actions-right { display: flex !important; justify-content: flex-end; }
     .cc-actions-right > .mc-icon-btn { width: 48px !important; height: 48px !important; flex: 0 0 48px; }
 }
+
+/* Split button: Upload on the left, a caret opening the folder-template menu on
+   the right. The 1px gap keeps the halves separable against the shared fill. */
+.mc-go-split { display: inline-flex; align-items: stretch; }
+.mc-go-split #mc-go { border-radius: 12px 0 0 12px; }
+.mc-split-toggle { border-radius: 0 12px 12px 0; padding: 0 12px; margin-left: 1px; }
