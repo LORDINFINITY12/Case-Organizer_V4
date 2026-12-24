@@ -1,3 +1,34 @@
+case-organizer (4.12) stable; urgency=medium
+
+  * New Files page in the account menu, for admins and staff: every case file
+    in one place, as a list or as large tiles, on computer and phone. Folders
+    open in place or on their own, and PDFs, pictures, text, audio and video
+    preview without downloading.
+  * Files and whole folders can be dropped in or chosen, moved, copied, renamed,
+    starred, searched, sorted by more than one rule and downloaded as a ZIP. The
+    keyboard works as in a file manager; press ? on the page for the list.
+  * Uploads can only go where they belong. Years, months and all cases take no
+    files; a case opens the Manage Case form; a final folder such as Pleadings
+    takes files directly. Standard folders not used yet are shown in grey and
+    are made when the first file is put in them.
+  * Deleted case files and cases go to a Bin and can be restored; a case comes
+    back with its hearings. Staff can now delete files and restore what they
+    deleted. Only admins can delete a case, delete forever or empty the bin.
+  * Ctrl+Z undoes and Ctrl+Y redoes the last actions on the Files page.
+  * Uploading a file whose name is taken asks whether to add a New Version, Keep
+    Both or Skip, and the same file sent twice is noticed whatever its name.
+    Previous versions can be previewed, downloaded and made current again.
+  * Several PDFs and pictures can be combined into one PDF, with page numbers.
+  * A folder that means the same as the one being made is pointed out, and an
+    admin can merge the two.
+  * Word, Excel, PowerPoint, RTF, email, audio and video files are accepted. ZIP
+    files, programs, scripts and web pages are refused.
+  * Manage Case no longer adds the case name to a file that already has it, and
+    keeps names written in Hindi.
+  * Search results and hearings have Open in Files.
+
+ -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 02:34:21 +0530
+
 case-organizer (4.11) stable; urgency=medium
 
   * Documents put on a letterhead can be numbered. Letterhead and Legal

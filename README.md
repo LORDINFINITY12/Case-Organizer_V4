@@ -46,6 +46,10 @@ The home dashboard is the launchpad for every core feature — create and manage
 
 ![File Subcategory taxonomy dropdown](static/img/screenshots/file-subcategory-taxonomy.png)
 
+**Files** — every case file in one place: drag and drop, previews, previous versions, undo and a bin. Standard folders that have not been used yet are grey:
+
+![Files page inside a case](static/img/screenshots/files.png)
+
 ### Case law
 
 **Search Case Law** — Name tab with each party option on its own full-width row, over an FTS5-indexed case-law store with structured citations:
@@ -165,6 +169,14 @@ A secondary but fully featured module: a calendar and per-case event tracker —
   (DDMMYYYY) TYPE DOMAIN Petitioner v. Respondent.ext
   ```
   Reference files keep original names with case suffix.
+
+### Files
+- Browse, preview, upload, move, copy, rename, star and search case files on one page, on computer and phone.  
+- Files only go where they belong: a case asks what the file is, and a final folder such as *Pleadings* takes it directly.  
+- Deleted files and cases go to a **Bin** and can be restored; a case comes back with its hearings.  
+- **Ctrl+Z** undoes, previous versions are kept, and several PDFs can be combined into one.  
+- Admins can merge two folders that mean the same thing.  
+- Admins and staff only; interns cannot open it.  
 
 ### Invoicing
 - The invoice is typed straight onto a page that looks like the printed one, on your letterhead if you pick one.  
@@ -474,7 +486,7 @@ nothing arrives:
 ## Development Notes
 
 - Configuration stored dynamically in `caseorg_config.py`.  
-- Allowed file types: `.pdf`, `.docx`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.json`.  
+- Allowed file types for cases: PDF, Word, Excel, PowerPoint, text, RTF, email, pictures, audio and video. ZIP files, programs, scripts and web pages are refused.  
 - Diagnostic routes:  
   - `/ping` – basic health check  
   - `/__routes` – list all Flask routes
