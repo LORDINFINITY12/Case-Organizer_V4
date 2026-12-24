@@ -97,6 +97,17 @@
   font-size: 0.92rem;
   box-sizing: border-box;
 }
+/* Dropdowns match the text fields beside them, and the arrow sits as far from
+   its edge as the text does from the other. */
+.ln-field .ll-dropdown .ll-dropdown-trigger {
+  padding: 9px 32px 9px 11px;
+  border-color: var(--input-border, #e0e3ec);
+  border-radius: 12px;
+  background: var(--input-bg, #fff);
+  font-size: 0.92rem;
+  box-sizing: border-box;
+}
+.ln-field .ll-dropdown-trigger::after { right: 11px; }
 .ln-field input:focus,
 .ln-field select:focus {
   outline: none;
@@ -159,6 +170,41 @@
 }
 
 /* Page numbers: a .cl-name-option row under the drop box. */
-.page-numbers label { cursor: pointer; }
+.page-numbers-toggle { display: contents; cursor: pointer; }
 .results:not(:empty) + .page-numbers { margin-top: 14px; }
 .page-numbers-hint { margin: 10px 0 0; font-size: 0.88rem; color: var(--muted, #6b7280); }
+
+/* On a phone a box inside a box inside a box leaves no room, so the outer
+   frame goes: the tick box is one full-width bar, centred like the drop box
+   above it, and the position is a second bar that appears once it is ticked. */
+@media (max-width: 640px) {
+  .page-numbers.cl-name-option {
+    display: grid !important;
+    grid-template-columns: 1fr;
+    gap: 10px;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  .page-numbers-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 48px;
+    border: 1px solid var(--input-border, #cfd6e4);
+    border-radius: 12px;
+    background: var(--input-bg, #fff);
+    font-size: 16px;
+  }
+  .page-numbers-toggle input[type="checkbox"] { width: 20px; height: 20px; min-height: 20px; }
+  .page-numbers .ll-dropdown-trigger {
+    text-align: center;
+    padding: 8px 34px;
+    border-radius: 12px;
+  }
+  .page-numbers .ll-dropdown-trigger::after { right: 14px; }
+  .page-numbers-toggle:has(input:not(:checked)) + .ll-dropdown { display: none; }
+  .page-numbers-list .ll-option { justify-content: center; }
+  .page-numbers-hint { text-align: center; }
+}

@@ -710,11 +710,11 @@ input, select, textarea {
     min-width: 0;
 }
 .cl-name-option .ll-dropdown-trigger {
-    display: flex;
-    align-items: center;
     padding: 8px 32px 8px 10px;
     border-radius: 10px;
 }
+/* The arrow sits as far from its edge as the text does from the other. */
+.cl-name-option .ll-dropdown-trigger::after { right: 10px; }
 
 /* Cards */
 .cards-grid {
@@ -4070,6 +4070,14 @@ input[type="number"].year-input {
         min-height: 48px;
         font-size: 16px;               /* < 16px makes iOS zoom on focus */
     }
+    /* A dropdown is a plain box, not a control, so once it is taller than its
+       text the text has to be centred by hand or it sits near the top. */
+    .ll-dropdown-trigger {
+        padding-top: 11px !important;
+        padding-bottom: 11px !important;
+        line-height: 24px;             /* 24 + 22 + 2 of border = 48 */
+        box-sizing: border-box;
+    }
     textarea { min-height: 120px; }
     .icon-btn { min-width: 48px; }
 
@@ -4341,7 +4349,6 @@ input[type="number"].year-input {
         width: auto !important;
         white-space: nowrap;
     }
-    .cl-name-option .ll-dropdown { grid-column: 1 / -1; grid-row: 2; }
     .cl-name-option input[type="text"] {
         grid-column: 1 / -1; grid-row: 2;
         width: 100% !important;

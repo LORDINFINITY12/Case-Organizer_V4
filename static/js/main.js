@@ -2050,6 +2050,8 @@ function initPageNumbers(onChange) {
   box.addEventListener('change', changed);
   select.addEventListener('change', changed);
   convertSelectToLLD(select);
+  // An open list is moved to <body>, so name it for the phone layout to find.
+  select.closest('.ll-dropdown').querySelector('.ll-dropdown-panel').classList.add('page-numbers-list');
   // Browsers restore form fields on reload; start from the state shown here.
   // No onChange yet: the caller is still waiting for the object returned below.
   box.checked = false;

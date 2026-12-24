@@ -13,6 +13,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const downloadBtn = document.getElementById('ln-download');
   if (!downloadBtn) return;
 
+  // The app's own dropdowns, like every other form; the <select>s stay the
+  // source of truth, so nothing below needs to know.
+  convertAllSelectsToLLD(downloadBtn.closest('main'));
+
   // ── Field references ─────────────────────────────────────────
   const recipientEl = document.getElementById('ln-recipient-name');
   const relTypeEl = document.getElementById('ln-relation-type');
