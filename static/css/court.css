@@ -59,6 +59,8 @@
 .ct-file small { color: var(--muted); font-size: 12px; }
 .ct-table.is-files td:nth-child(2), .is-hearings td:first-child { width: 1%; white-space: nowrap; }
 .is-hearings td:first-child { padding-right: 34px; }
+.is-hearings td:last-child { width: 1%; padding: 4px 0; text-align: right; }
+.is-hearings .icon-btn { color: inherit; }
 
 /* court details: the numbers in a row, the bench below them on one line */
 .ct-strip { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px 28px; }
@@ -182,6 +184,9 @@ button.ct-chain-text:hover b, .ct-open:hover b { text-decoration: underline; }
     .ct-table td:first-child { display: block; font-size: 15px; }
     .ct-table td:first-child::before { content: none; }
     .ct-small { justify-self: start; }
+    .is-hearings tr { position: relative; }
+    .is-hearings td:last-child { position: absolute; top: 8px; right: 0; width: auto; padding: 0; }
+    .is-hearings td:last-child .icon-btn { width: 44px; height: 44px; }
     .is-stages tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .is-stages td { display: block; }
     .is-stages td:first-child { grid-column: 1 / -1; }

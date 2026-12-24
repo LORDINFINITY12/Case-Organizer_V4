@@ -104,7 +104,7 @@
       acts.append(open,
         button('Add Files', 'fa-plus', () => openCaseInManage(rec.year, rec.month, rec.case)),
         button('Add Hearing', 'fa-calendar-plus', async () => {
-          if (await Court.hearingForm(c(), data.court)) { draw(); next(); }
+          if (await Court.hearingForm(c(), data)) { draw(); next(); }
         }),
         files, button('Case Note', 'fa-note-sticky', openNote), brief);
       view.replaceChildren(grid, acts);

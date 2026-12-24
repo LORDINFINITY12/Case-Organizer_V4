@@ -256,6 +256,34 @@ class TestAfterTheHearing:
         assert after(staff, h, next_date=SOON)["next_hearing_id"] == there["id"]
         assert len(page(staff)["hearings"]) == 2
 
+    def test_correcting_an_old_hearing_leaves_the_later_ones(self, staff):
+        first = hearing(staff, "2026-01-05")
+        second = {"id": after(staff, first, outcome="Adjourned", next_date=PAST)["next_hearing_id"]}
+        after(staff, second, outcome="Notice", next_date=SOON)
+        assert after(staff, first, outcome="Adjourned by the court", next_date=PAST)["next_hearing_id"] == second["id"]
+        found = page(staff)["hearings"]
+        assert [x["event_date"] for x in found] == [SOON, PAST, "2026-01-05"]
+        assert (found[1]["outcome"], found[1]["status"], found[2]["outcome"]) == ("Notice", "adjourned", "Adjourned by the court")
+
+    def test_what_has_to_be_done_can_be_corrected(self, staff):
+        h, other = hearing(staff, PAST), hearing(staff, SOON)
+        after(staff, h, steps=[{"what": "File proces fee", "who": "Us", "due": SOON}])
+        step = page(staff)["steps"][0]
+        after(staff, h, steps=[{"id": step["id"], "what": "File process fee", "who": "Clerk", "due": LATER}])
+        found = page(staff)["steps"]
+        assert [(s["id"], s["what"], s["who"], s["due"]) for s in found] == [(step["id"], "File process fee", "Clerk", LATER)]
+        after(staff, other, 404, steps=[{"id": step["id"], "what": "Not its own", "due": LATER}])
+        assert "File process fee" in after(staff, h, 400, steps=[{"id": step["id"], "what": ""}])["msg"]
+        assert page(staff)["steps"] == found
+
+    def test_the_order_follows_a_corrected_date(self, staff, root):
+        h = hearing(staff, "2026-06-12")
+        staff.post(f"/api/case/hearing/{h['id']}/order", headers=CSRF,
+                   data={"file": (io.BytesIO(b"%PDF-1.4\n%%EOF\n"), "o.pdf")})
+        call(staff, "put", f"/api/calendar/events/{h['id']}", event_date="2026-06-11")
+        rel = page(staff)["hearings"][0]["order_rel"]
+        assert rel.endswith("Order dated 11-06-2026 - Alpha v. Beta.pdf") and (root / rel).is_file()
+
     def test_a_decided_case_has_no_next_date(self, staff):
         after(staff, hearing(staff, PAST), outcome="Allowed")
         assert page(staff)["hearings"][0]["status"] == "done" and page(staff)["next_hearing"] is None

@@ -285,31 +285,68 @@ window.Court = (function () {
 
   // ---- hearings ------------------------------------------------------------------
   /** Add a hearing to *c*, or change *hearing*.  *court* is the case's court details. */
-  function hearingForm(c, court, hearing = null) {
-    const grid = newGrid();
-    const on = dateBox(hearing?.event_date);
+  /** When, where and before whom: the boxes for one hearing. */
+  function hearingBoxes(court, h) {
+    const on = dateBox(h?.event_date);
     const usual = court.bench || '';
-    grid.append(
-      field('', 'Date', on.node),
-      field('purpose', 'For', select('purpose', PURPOSES, hearing?.purpose)),
-      field('item_no', 'Item No.', { value: hearing?.item_no || '' }),
-      field('court_room', 'Court Room', { value: hearing?.court_room || '' }),
-      field('bench', 'Bench, one judge on each line, the presiding judge first', { rows: 3, value: hearing?.bench || usual }, true),
-    );
+    return {
+      on,
+      nodes: [
+        field('', 'Date', on.node),
+        field('purpose', 'For', select('purpose', PURPOSES, h?.purpose)),
+        field('item_no', 'Item No.', { value: h?.item_no || '' }),
+        field('court_room', 'Court Room', { value: h?.court_room || '' }),
+        field('bench', 'Bench, one judge on each line, the presiding judge first', { rows: 3, value: h?.bench || usual }, true),
+      ],
+      values(grid) {
+        const { purpose, item_no, court_room, bench } = typed(grid);
+        const event_date = on.get();
+        if (!event_date) throw new Error('Enter the date.');
+        return { event_date, purpose, item_no, court_room, bench: bench === usual ? '' : bench };   // the usual bench: nothing to note
+      },
+    };
+  }
+  const saveHearing = (id, values) => send(`/api/calendar/events/${id}`, values, 'PUT');
+
+  /** Add a hearing, or correct one that is still to come.  Adding starts from
+   *  the next date that is already in the calendar, if there is one: kept, that
+   *  hearing is filled in; changed, another is added. */
+  function hearingForm(c, S, hearing = null) {
+    const next = hearing ? null : S.hearings.filter((h) => h.status === 'pending' && h.event_date > S.today).at(-1);
+    const boxes = hearingBoxes(S.court, hearing || next);
+    const grid = newGrid();
+    grid.append(...boxes.nodes);
+    if (next) {
+      const told = make('small', 'ct-label', 'This next date is already in the calendar. Change it to add another hearing.');
+      boxes.nodes[0].append(told);
+      const moved = () => {              // another day: its own item and court room
+        let on = null;
+        try { on = boxes.on.get(); } catch { /* still being typed */ }
+        if (!on || on === next.event_date) return;
+        told.remove();
+        ['item_no', 'court_room'].forEach((k) => {
+          const i = grid.querySelector(`[data-field="${k}"]`);
+          if (i.value === (next[k] || '')) i.value = '';
+        });
+      };
+      ['input', 'change'].forEach((e) => boxes.nodes[0].addEventListener(e, moved));
+    }
     return formDialog(hearing ? 'Edit Hearing' : 'Add Hearing', grid, () => {
-      const values = { ...typed(grid), event_date: on.get() };
-      if (!values.event_date) throw new Error('Enter the date.');
-      if (values.bench === usual) values.bench = '';                      // the usual bench: nothing to note
-      return hearing ? send(`/api/calendar/events/${hearing.id}`, values, 'PUT') : send('/api/calendar/events', {
+      const values = boxes.values(grid);
+      const same = hearing || (next?.event_date === values.event_date && next);
+      return same ? saveHearing(same.id, values) : send('/api/calendar/events', {
         ...values, event_type: 'hearing', title: 'Hearing', case_year: c.year, case_month: c.month, case_name: c.case,
       });
-    }, { ready: [on] });
+    }, { ready: [boxes.on] });
   }
 
-  /** What happened, what has to be done by whom, and the next date.  *S* is the case. */
-  function afterForm(hearing, S) {
+  /** What happened at a hearing; with *all*, everything about it in one place. */
+  function afterForm(hearing, S, all = false) {
     const grid = newGrid();
-    const follow = S.hearings.find((h) => h.id === hearing.related_event_id);
+    const boxes = all ? hearingBoxes(S.court, hearing) : null;
+    if (boxes) grid.append(...boxes.nodes);
+    const follow = S.hearings.find((h) => h.id === hearing.related_event_id)
+      || S.hearings.filter((h) => h.event_date > hearing.event_date && h.status !== 'cancelled').at(-1);
     const next = dateBox(follow?.event_date);
     const order = field('order_text', 'What the Court Said', { rows: 6, value: hearing.order_text || '', placeholder: 'Paste the order, or attach the PDF and it is read for you' }, true);
     const words = order.querySelector('textarea');
@@ -339,41 +376,47 @@ window.Court = (function () {
     const heads = make('div', 'ct-todo-row');
     heads.append(...['What Has To Be Done', 'By Whom', 'By When'].map((t) => make('span', 'ct-label', t)));
     todo.append(heads);
-    S.steps.filter((s) => s.hearing === hearing.id).forEach((s) => {
-      const row = make('div', 'ct-todo-row');
-      row.append(make('span', '', s.what), make('span', '', s.who || '—'), make('span', '', day(s.due, { weekday: false })));
-      todo.append(row);
-    });
     const rows = [];
-    function addRow() {
+    function addRow(old = null) {
       const row = make('div', 'ct-todo-row');
       const [what, who] = [['What has to be done', 'File process fee'], ['By whom', 'Us']].map(([label, hint]) => {
-        const i = Object.assign(el('input'), { type: 'text', autocomplete: 'off', placeholder: rows.length ? '' : hint });
+        const i = Object.assign(el('input'), { type: 'text', autocomplete: 'off', placeholder: rows.length ? '' : hint, value: (old && old[label === 'By whom' ? 'who' : 'what']) || '' });
         i.setAttribute('aria-label', label);
         return i;
       });
-      const due = dateBox('');
-      const drop = make('button', 'icon-btn', '✕');
-      drop.type = 'button';
-      drop.setAttribute('aria-label', 'Remove');
-      const entry = { what, who, due };
-      drop.addEventListener('click', () => { rows.splice(rows.indexOf(entry), 1); row.remove(); });
-      row.append(what, who, due.node, drop);
+      const due = dateBox(old?.due);
+      const entry = { id: old?.id, what, who, due };
+      row.append(what, who, due.node);
+      if (!old) {                        // one that is saved is deleted from the hearing itself, with Undo
+        const drop = make('button', 'icon-btn', '✕');
+        drop.type = 'button';
+        drop.setAttribute('aria-label', 'Remove');
+        drop.addEventListener('click', () => { rows.splice(rows.indexOf(entry), 1); row.remove(); });
+        row.append(drop);
+      }
       more.before(row);
       rows.push(entry);
       if (due.node.isConnected) { due.ready(); what.focus(); }
     }
-    const more = button('Add', 'fa-plus', addRow);
+    const more = button('Add', 'fa-plus', () => addRow());
     todo.append(more);
-    addRow();
+    S.steps.filter((s) => s.hearing === hearing.id).forEach(addRow);
+    if (!rows.length) addRow();
 
     grid.append(field('outcome', 'What Happened', { value: hearing.outcome || '', placeholder: 'Notice issued' }, true), order, todo,
       field('', 'Next Date', next.node), field('next_purpose', 'For', select('next_purpose', PURPOSES, follow?.purpose)));
-    return formDialog(`After the Hearing, ${day(hearing.event_date, { weekday: false })}`, grid, () => send(`/api/case/hearing/${hearing.id}/after`, {
-      ...typed(grid),
-      next_date: next.get(),
-      steps: rows.map((r) => ({ what: r.what.value, who: r.who.value, due: r.due.get() })),
-    }), { ready: [next, rows[0].due] });
+    const title = `${all ? 'Edit Hearing' : 'After the Hearing'}, ${day(hearing.event_date, { weekday: false })}`;
+    return formDialog(title, grid, async () => {
+      if (boxes) await saveHearing(hearing.id, boxes.values(grid));
+      const { outcome, order_text, next_purpose } = typed(grid);
+      return send(`/api/case/hearing/${hearing.id}/after`, {
+        outcome,
+        order_text,
+        next_purpose,
+        next_date: next.get(),
+        steps: rows.map((r) => ({ id: r.id, what: r.what.value, who: r.who.value, due: r.due.get() })),
+      });
+    }, { ready: [...(boxes ? [boxes.on] : []), next, ...rows.map((r) => r.due)] });
   }
 
   return { COURT, STAGES, make, icon, isIso, button, benchList, benchLine, send, load, day, listed, query, pageUrl,

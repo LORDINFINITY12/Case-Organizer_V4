@@ -234,12 +234,12 @@
       actions: [
         { label: 'Delete', cls: 'btn-ghost ct-delete', onClick: go(() => dropEvent(h.id)) },
         ...(h.order_rel ? [{ label: 'View Order PDF', onClick: () => openFile(h.order_rel, h.order_rel.split('/').pop()) }] : []),
-        { label: 'Edit', onClick: go(() => saved(Court.hearingForm(c, S.court, h))) },
-        ...(past ? [{ label: h.outcome || h.order_text ? 'Edit What Happened' : 'Write What Happened', cls: 'btn-primary', onClick: go(() => writeAfter(h)) }] : []),
+        { label: 'Edit', cls: past ? 'btn-primary' : undefined, onClick: go(() => editHearing(h)) },
       ],
     });
   }
-  const writeAfter = (h) => Court.afterForm(h, S).then((out) => (out ? saved(out) : load()));   // an order may have been attached
+  const writeAfter = (h, all) => Court.afterForm(h, S, all).then((out) => (out ? saved(out) : load()));   // an order may have been attached
+  const editHearing = (h) => (h.event_date <= S.today ? writeAfter(h, true) : saved(Court.hearingForm(c, S, h)));
 
   // ---- the page ------------------------------------------------------------------
   function head() {
@@ -249,7 +249,7 @@
       make('p', '', [S.category, S.our_party && `For the ${S.our_party}`, `Opened ${S.month} ${S.year}`].filter(Boolean).join('  ·  ')));
     const right = make('div', 'ct-actions');
     right.append(button('Add Files', 'fa-plus', addFiles, 'btn-primary'),
-      button('Add Hearing', 'fa-calendar-plus', () => saved(Court.hearingForm(c, S.court)), 'btn-primary'));
+      button('Add Hearing', 'fa-calendar-plus', () => saved(Court.hearingForm(c, S)), 'btn-primary'));
     box.append(left, right);
     return box;
   }
@@ -319,13 +319,19 @@
     const link = linkButton('Calendar', 'fa-calendar-days', '/calendar');
     if (!S.hearings.length) return card('Hearings', link, empty('No hearings yet.'));
     const shown = allHearings ? S.hearings : S.hearings.slice(0, MOST);
-    const t = table(['Date', 'Item', 'What Happened'], shown.map((h) => {
+    const t = table(['Date', 'Item', 'What Happened', ''], shown.map((h) => {
       let what = h.outcome || { adjourned: 'Adjourned', cancelled: 'Cancelled', done: 'Done' }[h.status] || h.purpose || '';
       if (h.id === S.next_hearing?.id) what = make('span', 'ct-soon', 'Next hearing');
       else if (h.status === 'pending' && h.event_date <= S.today) {
         what = button('Write What Happened', 'fa-pen', () => writeAfter(h), 'btn-ghost ct-small');
       }
-      return { cells: [make('b', '', day(h.event_date, { weekday: false })), h.item_no, what], name: `Hearing on ${day(h.event_date)}`, onOpen: () => openHearing(h) };
+      const edit = make('button', 'icon-btn');
+      edit.type = 'button';
+      edit.title = 'Edit';
+      edit.setAttribute('aria-label', `Edit the hearing on ${day(h.event_date)}`);
+      edit.innerHTML = icon('fa-pen');
+      edit.addEventListener('click', () => editHearing(h));
+      return { cells: [make('b', '', day(h.event_date, { weekday: false })), h.item_no, what, edit], name: `Hearing on ${day(h.event_date)}`, onOpen: () => openHearing(h) };
     }), 'is-hearings');
     if (shown.length === S.hearings.length) return card('Hearings', link, t);
     const more = make('button', 'btn-ghost ct-more', `Show All ${S.hearings.length}`);
@@ -402,7 +408,7 @@
     return card('Office Reports', add, table(['Report', ''], S.reports.map((r) => {
       const edit = linkButton('Edit', 'fa-pen', url(r.id));
       edit.classList.add('ct-small');
-      return { cells: [fileCell(r.id ? 'Office Report.pdf' : r.name, r.listed_on ? `For ${day(r.listed_on, { weekday: false })}` : `Added ${when(r.mtime)}`), r.id ? edit : make('span')],
+      return { cells: [fileCell(r.name.replace(/^(Office Report \d\d-\d\d-\d{4}) - .*(\.pdf)$/i, '$1$2'), `Added ${when(r.mtime)}`), r.id ? edit : make('span')],
         name: r.name, onOpen: () => openFile(r.rel, r.name) };
     }), 'is-files'));
   }

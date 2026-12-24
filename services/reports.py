@@ -271,6 +271,6 @@ def report_pdf(data: Mapping[str, Any], font: str = "Times-Roman") -> bytes:
         canvas.drawRightString(A4[0] - side, 14 * mm, f"Page {doc.page}")
 
     buf = BytesIO()
-    SimpleDocTemplate(buf, pagesize=A4, title=f"Office Report, {data['title']}", leftMargin=side - 6, rightMargin=side - 6,
+    SimpleDocTemplate(buf, pagesize=A4, title=f"Office Report {data['listed_on']} - {data['title']}", leftMargin=side - 6, rightMargin=side - 6,
                       topMargin=17 * mm, bottomMargin=22 * mm).build(story, onFirstPage=foot, onLaterPages=foot)
     return buf.getvalue()

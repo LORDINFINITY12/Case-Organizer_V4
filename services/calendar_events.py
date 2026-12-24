@@ -832,17 +832,18 @@ def after_hearing(
     the next date.  Returns the id of the next hearing.
 
     It can be filled in again later: a next date that is already in the
-    calendar is moved or used, not entered twice.
+    calendar is moved or used, not entered twice, and a step with an "id" is
+    corrected.
     """
     case = (hearing["case_year"], hearing["case_month"], hearing["case_name"])
     at = dict(zip(("case_year", "case_month", "case_name"), case))
-    follow = conn.execute("SELECT * FROM case_events WHERE id = ? AND event_type = 'hearing' AND status = 'pending'",
+    follow = conn.execute("SELECT * FROM case_events WHERE id = ? AND event_type = 'hearing'",
                           (hearing["related_event_id"],)).fetchone()
     next_id = follow["id"] if follow else None
     if next_date:
         if follow is None:
             there = conn.execute(
-                "SELECT id FROM case_events WHERE event_type = 'hearing' AND status = 'pending' AND event_date = ?"
+                "SELECT id FROM case_events WHERE event_type = 'hearing' AND status != 'cancelled' AND event_date = ?"
                 " AND case_year = ? AND case_month = ? AND case_name = ?", (next_date, *case)).fetchone()
             next_id = there["id"] if there else create_event(
                 conn, event_type="hearing", event_date=next_date, title="Hearing", created_by=created_by,
@@ -852,6 +853,10 @@ def after_hearing(
             changes["purpose"] = next_purpose
         update_event(conn, next_id, changes)
     for step in steps:
+        if step.get("id"):
+            update_event(conn, step["id"], {"title": step["what"], "by_whom": step.get("who") or None,
+                                            "event_date": step["due"]})
+            continue
         create_event(conn, event_type="deadline", event_date=step["due"], title=step["what"],
                      by_whom=step.get("who") or None, related_event_id=hearing["id"], created_by=created_by, **at)
     update_event(conn, hearing["id"], {

@@ -3173,7 +3173,8 @@ def api_calendar_update_event(event_id: int):
         return jsonify({"ok": False, "msg": err}), 400
 
     conn = get_app_db()
-    if cal.get_event(conn, event_id) is None:
+    before = cal.get_event(conn, event_id)
+    if before is None:
         return jsonify({"ok": False, "msg": "Event not found"}), 404
 
     try:
@@ -3222,7 +3223,9 @@ def api_calendar_update_event(event_id: int):
         conn.commit()
     except ValueError as exc:
         return jsonify({"ok": False, "msg": str(exc)}), 400
-    return jsonify({"ok": True, "event": cal.get_event(conn, event_id)})
+    event = cal.get_event(conn, event_id)
+    _move_order(conn, before, event)
+    return jsonify({"ok": True, "event": event})
 
 
 @app.route("/api/calendar/events/<int:event_id>", methods=["DELETE"])
@@ -3556,12 +3559,19 @@ def api_after_hearing(conn, event_id: int):
         if not isinstance(step, dict):
             raise court.CourtError("Nothing was sent.")
         what, who, due = (court.tidy(step.get(k)) for k in ("what", "who", "due"))
+        old = step.get("id")
+        if old:
+            there = cal.get_event(conn, old) if isinstance(old, int) else None
+            if there is None or there["related_event_id"] != event_id:
+                raise court.CourtError("Something that had to be done is no longer there. Open the hearing again.")
+            if not what:
+                raise court.CourtError(f"Write what has to be done, instead of “{there['title']}”.")
         if not what:
             continue
         due = due or next_date
         if not _valid_iso_date(due):
             raise court.CourtError(f"Enter a date for “{what}”, or a next date.")
-        steps.append({"what": what, "who": who, "due": due})
+        steps.append({"id": old, "what": what, "who": who, "due": due})
     next_id = cal.after_hearing(
         conn, hearing, outcome=court.tidy(data.get("outcome"), 1000), order_text=order, steps=steps,
         next_date=next_date or None, next_purpose=court.tidy(data.get("next_purpose")) or None,
@@ -3569,12 +3579,32 @@ def api_after_hearing(conn, event_id: int):
     rem.recompute_event_reminders(conn, event_id)
     if next_id:
         rem.recompute_event_reminders(conn, next_id)
+    for step in steps:
+        if step["id"]:
+            rem.recompute_event_reminders(conn, step["id"])
     conn.commit()
     return {"next_hearing_id": next_id}
 
 
 def _order_name(day: str, case_name: str) -> str:
     return f"Order dated {reports.dmy(day)} - {case_name[:150].rstrip()}.pdf"
+
+
+def _move_order(conn, before, after) -> None:
+    """The PDF of an order is named after the hearing, so it follows its date."""
+    if before["event_type"] != "hearing" or before["event_date"] == after["event_date"]:
+        return
+    case = (before["case_year"], before["case_month"], before["case_name"])
+    if not all(case) or FS_ROOT is None:
+        return
+    name = _order_name(before["event_date"], case[2])
+    found = next((p for p in case_files.tree(FS_ROOT.joinpath(*case)) if p.name == name), None)
+    if found:
+        try:
+            case_files.rename(conn, FS_ROOT, g.current_user, found.relative_to(FS_ROOT.resolve()).as_posix(),
+                              _order_name(after["event_date"], case[2]))
+        except case_files.FilesError as exc:          # one is already there for that date
+            app.logger.info("Order of %s kept its name: %s", before["event_date"], exc)
 
 
 @app.post("/api/case/hearing/<int:event_id>/order")
