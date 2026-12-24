@@ -14,17 +14,18 @@ case-organizer (4.11) stable; urgency=medium
     so every arrow in the app now looks and sits the same.
   * The Letterhead page only accepts A4 portrait PDFs and names the page that is
     not. Scans stored sideways are stood up before the letterhead goes on.
-  * Invoices are rebuilt. The page has two cards, New Invoice and Manage
-    Invoices, and the printed invoice sits centred between the letterhead's
-    header and footer with a line for the signature.
+  * Invoices have a new layout, centred between the letterhead's header and
+    footer, with a line for the signature. The invoice is still typed straight
+    onto the page, which now looks like the printed one.
   * An invoice can carry its payment details: amount, date and time, and the
     mode of payment with whatever that mode leaves behind (bank and UTR for
     RTGS, transaction ID for UPI, number and date for a cheque, nothing more
     for cash). The currency can be typed in, and notes get a table of their own.
-  * Manage Invoices finds, previews, downloads and edits every invoice, so a
-    payment can be added when it arrives. People and clients already used can be
-    picked again. Invoices made before this version are kept as they are; a file
-    changed by hand is never overwritten.
+    Whatever is left empty is not printed.
+  * Past Invoices finds, previews, downloads and edits every invoice, so a
+    payment can be added when it arrives. Names already used are offered again.
+    Invoices made before this version are kept as they are; a file changed by
+    hand is never overwritten.
   * Amounts are written the Indian way throughout: 4,00,000.00.
 
  -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 00:14:41 +0530

@@ -4573,7 +4573,7 @@ input[type="number"].year-input {
     .result-item input, .result-item textarea { user-select: text; }
 
     /* ---- action rows: stack, full width, no overlap ------------------- */
-    .form-actions, .cls-actions {
+    .form-actions, .invoice-actions, .cls-actions {
         display: block !important;
         margin-top: 10px;
     }
@@ -4603,6 +4603,132 @@ input[type="number"].year-input {
         margin: 0 !important;
     }
 
+    /* ======================================================================
+       INVOICE — rebuilt for the phone.
+
+       The desktop page is a scale model of an A4 sheet: a 4-column line-item
+       table inside a fixed-width box. At 375px that renders ~40px columns and
+       words break mid-syllable ("Servic e or item"). Here the sheet becomes a
+       full-width document and each line item becomes its own labelled card, so
+       every field is legible and editable with a thumb.
+       ====================================================================== */
+    .invoice-page { padding: 0 !important; }
+    .invoice-box {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        padding: 16px !important;
+        transform: none !important;
+        zoom: normal !important;
+        font-size: 15px !important;
+        border-radius: 14px;
+    }
+    .invoice-title { font-size: 1.5rem !important; margin-bottom: 10px; }
+    .invoice-meta { display: flex !important; gap: 10px; flex-wrap: wrap; }
+
+    /* From / To stack instead of sitting in two narrow columns. */
+    .invoice-parties { display: block !important; }
+    .party-block { width: 100% !important; margin-bottom: 14px; }
+    .party-block.party-recipient { text-align: left !important; }
+
+    /* Every editable value gets a real, visible field. On desktop these are
+       bare text with a dashed underline; on a phone that is invisible and you
+       cannot tell what you are editing. */
+    .invoice-box [contenteditable="true"] {
+        display: block;
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 12px;
+        margin-top: 4px;
+        border: 1px solid var(--input-border, #cfd6e4) !important;
+        border-radius: 10px;
+        background: var(--input-bg, #fff) !important;
+        color: var(--text) !important;
+        font-size: 15px;
+        line-height: 1.35;
+        word-break: break-word;
+    }
+    .invoice-box [contenteditable="true"]:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+    }
+    .invoice-box .meta-label,
+    .invoice-box .party-heading {
+        font-size: 11px !important;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted) !important;
+        margin: 0;
+    }
+
+    /* Line items: table -> cards. */
+    .invoice-table,
+    .invoice-table tbody,
+    .invoice-table tfoot,
+    .invoice-table tr,
+    .invoice-table td { display: block !important; width: 100% !important; }
+    .invoice-table thead { display: none !important; }
+    .invoice-table { border-collapse: separate !important; border-spacing: 0 !important; }
+    .invoice-table tbody tr {
+        position: relative;
+        border: 1px solid var(--input-border, #e6e8ef);
+        border-radius: 12px;
+        padding: 12px 52px 12px 12px;
+        margin-bottom: 10px;
+    }
+    .invoice-table tbody td {
+        padding: 6px 0 !important;
+        border: 0 !important;
+        text-align: left !important;
+    }
+    .invoice-table tbody td::before {
+        display: block;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+    }
+    .invoice-table tbody td:nth-child(1)::before { content: "Item no."; }
+    .invoice-table tbody td:nth-child(2)::before { content: "Item"; }
+    .invoice-table tbody td:nth-child(3)::before { content: "Description"; }
+    .invoice-table tbody td:nth-child(4)::before { content: "Amount"; }
+    /* The row's remove control sits in the corner, not in the flow. */
+    .invoice-table tbody td:nth-child(5),
+    .invoice-table tbody td:last-child:not(:nth-child(-n+4)) {
+        position: absolute;
+        top: 8px; right: 8px;
+        width: 40px !important;
+        padding: 0 !important;
+    }
+    .invoice-table tbody td:nth-child(5)::before { content: none; }
+    .invoice-table tbody td:nth-child(5) button,
+    .invoice-table tbody td:nth-child(5) a {
+        width: 40px; height: 40px; min-width: 40px;
+        display: inline-flex; align-items: center; justify-content: center;
+    }
+
+    /* Total reads as a summary line, not a stray table row. */
+    .invoice-table tfoot tr.total {
+        display: flex !important;
+        justify-content: space-between;
+        align-items: center;
+        border-top: 2px solid var(--input-border, #e6e8ef);
+        padding-top: 12px;
+        margin-top: 4px;
+        font-size: 1.05rem;
+        font-weight: 600;
+    }
+    .invoice-table tfoot td { width: auto !important; padding: 0 !important; }
+    .invoice-table tfoot .total-label { text-align: left !important; }
+
+    .invoice-add, #add-invoice-item {
+        width: 100% !important;
+        min-height: 48px;
+        margin-top: 6px;
+    }
+    .invoice-actions { display: block !important; }
+    .invoice-actions > * { width: 100% !important; margin-bottom: 8px; }
     .full-span, .note-field-wide { grid-column: 1 / -1; }
 
     /* Action cards: full-width rows rather than a cramped 2-up grid. */

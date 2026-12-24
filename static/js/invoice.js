@@ -1,22 +1,34 @@
 /* ── Invoices page ─────────────────────────────────────────────────
  *
- * Two cards, as on Interns: New Invoice and Manage Invoices, each rendering
- * into #form-host.  Editing an invoice uses the same form as a new one.
+ * The invoice is typed straight onto the sheet, which is laid out like the
+ * printed one.  Past Invoices lists what was made before; editing one puts it
+ * back on the same sheet.
  *
- * Loaded after main.js, which supplies el, escapeHtml, setActive,
- * convertAllSelectsToLLD, initIndianDateField, todayIso, openDocViewer and
- * _csrfToken.
+ * Loaded after main.js, which supplies el, escapeHtml, convertSelectToLLD,
+ * openDocViewer and _csrfToken.
  */
 (function () {
-  const host = document.getElementById('form-host');
-  const newCard = document.getElementById('card-invoice-new');
-  const manageCard = document.getElementById('card-invoice-manage');
-  if (!host || !newCard || !manageCard) return;
+  const page = document.getElementById('invoice-page');
+  if (!page) return;
+  const $id = (id) => document.getElementById(id);
+  const sheet = $id('invoice-sheet');
+  const items = $id('invoice-items');
+  const payment = $id('invoice-payment');
+  const saveBtn = $id('invoice-download');
+  const at = (sel) => sheet.querySelector(sel);
 
-  const PERSON = {
-    signatory: [['name', 'Name'], ['designation', 'Designation'], ['firm', 'Firm'], ['email', 'Email']],
-    client: [['name', 'Client Name'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email']],
+  const PEOPLE = {
+    signatory: ['name', 'designation', 'firm', 'email'],
+    client: ['name', 'address', 'phone', 'email'],
   };
+  const NOT_PAID = 'Not paid yet';
+
+  let known = { currency: 'Indian Rupee (INR)', modes: [], signatories: [], clients: [], invoices: [] };
+  let current = null;          // the saved invoice on the sheet, or null for a new one
+  let theCase = {};            // {case_year, case_month, case_name}
+  let pay = {};                // payment details as typed; survives changing the mode
+  let amountTyped = false;     // until then the amount received follows the total
+  let chosenLetterhead = () => null;
 
   async function getJSON(url) {
     const data = await fetch(url).then((r) => r.json());
@@ -24,316 +36,316 @@
     return data;
   }
 
-  // ---- amounts: whole paise, so sums never drift --------------------------
+  // ---- text on the sheet ---------------------------------------------------
+  const read = (node) => (node ? node.innerText.replace(/\u00a0/g, ' ').trim() : '');
+  const write = (node, text) => { node.textContent = text || ''; };
+  function editable(tag, placeholder, text, cls = '') {
+    const n = el(tag, `invoice-field ${cls}`);
+    n.contentEditable = 'true';
+    n.dataset.placeholder = placeholder;
+    n.setAttribute('aria-label', placeholder);
+    write(n, text);
+    return n;
+  }
+  sheet.addEventListener('paste', (e) => {          // plain text only
+    if (!e.target.closest('[contenteditable="true"]')) return;
+    e.preventDefault();
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+  sheet.addEventListener('keydown', (e) => {        // Enter leaves a one-line field
+    const field = e.target.closest('[contenteditable="true"]');
+    if (field && e.key === 'Enter' && !field.classList.contains('description-field')) {
+      e.preventDefault();
+      field.blur();
+    }
+  });
+  sheet.addEventListener('focusout', (e) => {       // a stray <br> would hide the hint
+    const field = e.target.closest?.('[contenteditable="true"]');
+    if (field && !read(field)) write(field, '');
+  });
+
+  // ---- amounts: whole paise, so sums never drift ----------------------------
   function toPaise(text) {
     const clean = String(text || '').replace(/[,\s]/g, '');
     return /^\d*\.?\d*$/.test(clean) && /\d/.test(clean) ? Math.round(parseFloat(clean) * 100) : 0;
   }
-  function currencyCode(text) {
-    const m = /\(([A-Za-z]{3})\)/.exec(text) || /^\s*([A-Za-z]{3})\s*$/.exec(text);
-    return m ? m[1].toUpperCase() : text.trim();
+  const currency = () => pay.currency || known.currency;
+  function code() {
+    const m = /\(([A-Za-z]{3})\)/.exec(currency()) || /^\s*([A-Za-z]{3})\s*$/.exec(currency());
+    return m ? m[1].toUpperCase() : currency().trim();
   }
-  function money(paise, code) {
-    return (paise / 100).toLocaleString(code === 'INR' ? 'en-IN' : 'en-US',
-      { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money = (paise) => (paise / 100).toLocaleString(code() === 'INR' ? 'en-IN' : 'en-US',
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const tidy = (node) => { const n = toPaise(read(node)); if (n) write(node, money(n)); };
+
+  function retotal() {
+    let sum = 0;
+    items.querySelectorAll('tr').forEach((row, i) => {
+      row.querySelector('.sn').textContent = i + 1;
+      sum += toPaise(read(row.querySelector('.amount-field')));
+    });
+    $id('invoice-total').textContent = money(sum);
+    at('[data-code]').textContent = code();
+    if (!amountTyped) {
+      pay.amount = sum ? money(sum) : '';
+      const box = payment.querySelector('[data-pay="amount"]');
+      if (box) write(box, pay.amount);
+    }
   }
 
-  function field(label, inner, cls = '') {
-    return `<label class="ln-field ${cls}"><span>${escapeHtml(label)}</span>${inner}</label>`;
+  // ---- dates and time, typed as they are printed -----------------------------
+  const pad = (n) => String(n).padStart(2, '0');
+  const today = () => { const d = new Date(); return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${d.getFullYear()}`; };
+  function tidyDate(node) {
+    const m = /^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})$/.exec(read(node));
+    if (m) write(node, `${pad(m[1])}-${pad(m[2])}-${m[3]}`);
   }
-  const dmyToIso = (text) => {
-    const m = /^(\d{2})-(\d{2})-(\d{4})$/.exec(text || '');
-    return m ? `${m[3]}-${m[2]}-${m[1]}` : '';
-  };
+  const isoToDmy = (iso) => (iso ? iso.split('-').reverse().join('-') : '');
+  function to12h(hhmm) {
+    const [h, m] = (hhmm || '').split(':').map(Number);
+    return hhmm ? `${h % 12 || 12}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}` : '';
+  }
+  function to24h(text) {                             // '2:59 pm' or '14:59' -> '14:59'
+    const m = /^(\d{1,2})[:.](\d{2})\s*([ap])?\.?m?\.?$/i.exec((text || '').trim());
+    if (!m) return text || '';                       // the server says what is wrong
+    let h = Number(m[1]);
+    if (m[3]) h = (h % 12) + (m[3].toLowerCase() === 'p' ? 12 : 0);
+    return `${pad(h)}:${m[2]}`;
+  }
 
-  // ---- the form: new, or an existing invoice ------------------------------
-  async function invoiceForm(existing) {
-    host.innerHTML = '';
-    let known;
+  // ---- items ---------------------------------------------------------------
+  function addItem(values = {}) {
+    const row = el('tr', 'item');
+    const cell = (cls, ...nodes) => { const td = el('td', cls); td.append(...nodes); row.append(td); };
+    const amount = editable('span', '0.00', values.amount ? money(toPaise(values.amount)) : '', 'amount-field');
+    amount.addEventListener('input', retotal);
+    amount.addEventListener('blur', () => tidy(amount));
+    const remove = el('button', 'invoice-remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', 'Remove item');
+    remove.innerHTML = '&times;';
+    remove.addEventListener('click', () => {
+      row.remove();
+      if (!items.children.length) addItem(); else retotal();
+    });
+    const wrap = el('div', 'amount-wrapper');
+    wrap.append(amount, remove);
+    cell('sn');
+    cell('', editable('div', 'Service or item', values.item, 'item-field description-field'));
+    cell('', editable('div', 'Description', values.description, 'text-field description-field'));
+    cell('amount-cell', wrap);
+    items.append(row);
+    retotal();
+    return row;
+  }
+
+  // ---- payment: rows follow the mode -------------------------------------------
+  function drawPayment() {
+    payment.innerHTML = '';
+    const mode = known.modes.find((m) => m.name === pay.mode);
+    const row = (label, ...nodes) => {
+      const tr = el('tr');
+      const th = el('th');
+      th.scope = 'row';
+      th.textContent = label;
+      const td = el('td');
+      td.append(...nodes);
+      tr.append(th, td);
+      payment.append(tr);
+    };
+    const typed = (key, hint, onBlur) => {
+      const n = editable('span', hint, pay[key]);
+      n.dataset.pay = key;
+      n.addEventListener('input', () => { pay[key] = read(n); });
+      n.addEventListener('blur', () => { onBlur?.(n); pay[key] = read(n); });
+      return n;
+    };
+
+    const cur = typed('currency', known.currency, () => {
+      items.querySelectorAll('.amount-field').forEach(tidy);
+      const got = payment.querySelector('[data-pay="amount"]');
+      if (got) { tidy(got); pay.amount = read(got); }
+    });
+    cur.addEventListener('input', retotal);
+    cur.addEventListener('blur', retotal);
+    row('Currency', cur);
+    if (mode) {
+      const amount = typed('amount', '0.00', tidy);
+      amount.addEventListener('input', () => { amountTyped = read(amount) !== ''; });
+      row('Amount Received', amount);
+      row('Date and Time', typed('paid_on', 'DD-MM-YYYY', tidyDate), Object.assign(el('span', 'pay-at'), { textContent: ' at ' }),
+        typed('paid_time', '2:59 PM', (n) => {
+          const t = to24h(read(n));
+          if (/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) write(n, to12h(t));
+        }));
+    }
+    const select = el('select');
+    select.setAttribute('aria-label', 'Mode of payment');
+    [NOT_PAID, ...known.modes.map((m) => m.name)].forEach((name) => {
+      const o = el('option');
+      o.value = name;
+      o.textContent = name;
+      select.append(o);
+    });
+    select.value = mode ? mode.name : NOT_PAID;
+    select.addEventListener('change', () => {
+      pay.mode = select.value;
+      if (!('paid_on' in pay)) pay.paid_on = today();
+      drawPayment();
+      retotal();
+    });
+    row('Mode of Payment', select);
+    convertSelectToLLD(select);
+    (mode?.fields || []).forEach((f) => row(f.label, typed(f.key,
+      f.key === 'dated' ? 'DD-MM-YYYY' : f.key === 'card' ? 'Last 4 digits' : f.label,
+      f.key === 'dated' ? tidyDate : undefined)));
+  }
+
+  // ---- people: the signature follows "From"; names used before are offered --------
+  const person = (kind) => Object.fromEntries(PEOPLE[kind].map((k) => [k, read(at(`[data-${kind}="${k}"]`))]));
+  function setPerson(kind, values = {}) {
+    PEOPLE[kind].forEach((k) => write(at(`[data-${kind}="${k}"]`), values[k]));
+    sign();
+  }
+  function sign() {
+    const who = person('signatory');
+    at('[data-sign="name"]').textContent = who.name || 'Advocate Name';
+    at('[data-sign="under"]').textContent = [who.designation, who.firm].filter(Boolean).join(', ');
+  }
+  PEOPLE.signatory.forEach((k) => at(`[data-signatory="${k}"]`).addEventListener('input', sign));
+
+  function offerNames(kind, list) {
+    const field = at(`[data-${kind}="name"]`);
+    const panel = el('div', 'll-dropdown-panel invoice-names');
+    document.body.append(panel);
+    const close = () => panel.classList.remove('open');
+    const show = (all) => {
+      const q = all ? '' : read(field).toLowerCase();
+      const found = list().filter((p) => p.name.toLowerCase().includes(q) && p.name !== read(field));
+      panel.innerHTML = '';
+      found.slice(0, 8).forEach((p) => {
+        const o = el('div', 'll-option');
+        o.textContent = p.name;
+        o.addEventListener('mousedown', (e) => { e.preventDefault(); setPerson(kind, p); close(); field.blur(); });
+        panel.append(o);
+      });
+      if (!found.length) { close(); return; }
+      const r = field.getBoundingClientRect();
+      const width = Math.min(Math.max(r.width, 240), window.innerWidth - 24);
+      const left = kind === 'client' ? r.right - width : r.left;
+      Object.assign(panel.style, { position: 'fixed', top: `${r.bottom + 4}px`, right: 'auto', zIndex: 1000,
+        width: `${width}px`, left: `${Math.max(12, Math.min(left, window.innerWidth - width - 12))}px` });
+      panel.classList.add('open');
+    };
+    field.addEventListener('focus', () => show(true));
+    field.addEventListener('input', () => show(false));
+    field.addEventListener('blur', close);
+    window.addEventListener('scroll', close, { passive: true });
+  }
+  offerNames('signatory', () => known.signatories);
+  offerNames('client', () => known.clients);
+
+  // ---- putting an invoice on the sheet -------------------------------------------
+  async function openSheet(invoice) {
+    current = invoice || null;
+    amountTyped = Boolean(invoice?.payment);
+    const p = invoice?.payment;
+    pay = { currency: invoice?.currency || known.currency };
+    if (p) {
+      Object.assign(pay, p, { paid_on: isoToDmy(p.paid_on), paid_time: to12h(p.paid_time) });
+      if (p.dated) pay.dated = isoToDmy(p.dated);
+      pay.amount = money(toPaise(p.amount));
+    }
+    theCase = invoice
+      ? { case_year: invoice.case_year, case_month: invoice.case_month, case_name: invoice.case_name }
+      : { case_year: page.dataset.caseYear, case_month: page.dataset.caseMonth, case_name: page.dataset.caseName };
+    drawPayment();
+    items.innerHTML = '';
+    (invoice?.items?.length ? invoice.items : [{}]).forEach(addItem);
+    write(at('[data-f="date"]'), invoice?.invoice_date || today());
+    write(at('[data-f="notes"]'), invoice?.notes);
+    setPerson('client', invoice?.client);
+    // The list is newest invoice first, so this is whoever signed last.
+    setPerson('signatory', invoice?.signatory || known.invoices.find((i) => !i.older)?.signatory);
+    chosenLetterhead = letterheads($id('letterhead-thumbs'), invoice?.letterhead_id ?? null);
+    const number = at('[data-f="number"]');
+    write(number, invoice?.number);
+    show('sheet');
+    if (!invoice) {
+      const next = await getJSON('/api/invoices/next-number').catch(() => null);
+      if (next && !current && !read(number)) write(number, next.invoice_number);
+    }
+  }
+
+  function show(what) {
+    const list = what === 'list';
+    sheet.hidden = list;
+    $id('letterhead-picker').hidden = list;
+    saveBtn.hidden = list;
+    $id('invoice-list').hidden = !list;
+    $id('invoice-past').hidden = list;
+    $id('invoice-new').hidden = !(list || current);
+    $id('invoice-heading').textContent = list ? 'Past Invoices' : current ? `Invoice ${current.number}` : 'New Invoice';
+    at('[data-f="number"]').contentEditable = String(!current);    // a saved number is final
+    const banner = $id('invoice-case');
+    banner.hidden = list || !theCase.case_name;
+    banner.textContent = theCase.case_name ? `For ${theCase.case_name} (${theCase.case_year} / ${theCase.case_month})` : '';
+  }
+
+  // ---- saving ----------------------------------------------------------------------
+  saveBtn.addEventListener('click', async () => {
+    const paid = known.modes.some((m) => m.name === pay.mode);
+    const payload = {
+      ...theCase,
+      invoice_number: read(at('[data-f="number"]')),
+      invoice_date: read(at('[data-f="date"]')) || today(),
+      currency: currency(),
+      signatory: person('signatory'),
+      client: person('client'),
+      items: Array.from(items.children, (row) => ({
+        item: read(row.querySelector('.item-field')),
+        description: read(row.querySelector('.text-field')),
+        amount: read(row.querySelector('.amount-field')),
+      })),
+      payment: paid ? { ...pay, paid_time: to24h(pay.paid_time) } : null,
+      notes: read(at('[data-f="notes"]')),
+      letterhead_id: chosenLetterhead(),
+    };
+    saveBtn.disabled = true;
     try {
+      const r = await fetch(current ? `/api/invoices/${current.id}` : '/invoice/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': _csrfToken() },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        alert(data.msg || 'The invoice could not be saved.');
+        return;
+      }
+      const id = current ? current.id : Number(r.headers.get('X-Invoice-Id'));
+      const a = el('a');
+      a.href = `/api/invoices/${id}/pdf?download=1`;
+      a.download = '';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      // It stays on the sheet: further changes update this same invoice.
       known = await getJSON('/api/invoices');
+      current = known.invoices.find((i) => i.id === id) || { id, number: payload.invoice_number };
+      write(at('[data-f="number"]'), current.number);
+      show('sheet');
     } catch (err) {
-      host.innerHTML = `<div class="result-item">${escapeHtml(err.message)}</div>`;
-      return;
+      alert(`The invoice could not be saved: ${err.message || err}`);
+    } finally {
+      saveBtn.disabled = false;
     }
-    const party = (key, title, pick) => `
-      <div class="inv-party">
-        <div class="intern-doc-title">${title}</div>
-        ${known[key === 'client' ? 'clients' : 'signatories'].length ? `
-          <div class="ln-field"><select data-pick="${key}"><option value="">${pick}</option></select></div>` : ''}
-        ${PERSON[key].map(([k, label]) => field(label + (k === 'name' ? ' *' : ''),
-          `<input type="text" data-${key}="${k}" maxlength="${k === 'address' ? 400 : 160}" />`)).join('')}
-      </div>`;
-
-    const card = el('div', 'form-card inv-form');
-    card.innerHTML = `
-      <h3>${existing ? `Edit Invoice ${escapeHtml(existing.number)}` : 'New Invoice'}</h3>
-      <div class="intern-section">
-        <div class="intern-doc-title">Case <span class="ln-optional">(optional)</span></div>
-        <div class="ln-grid inv-case">
-          <div class="ln-field"><select data-case="year"><option value="">Year</option></select></div>
-          <div class="ln-field"><select data-case="month" disabled><option value="">Month</option></select></div>
-          <div class="ln-field"><select data-case="name" disabled><option value="">Case (Petitioner v. Respondent)</option></select></div>
-        </div>
-      </div>
-      <div class="ln-grid inv-three">
-        ${field('Invoice Number', '<input type="text" id="inv-number" maxlength="40" />')}
-        ${field('Invoice Date', '<input type="date" id="inv-date" />')}
-        ${field('Currency', '<input type="text" id="inv-currency" maxlength="60" />')}
-      </div>
-      <div class="inv-parties">
-        ${party('signatory', 'From (signs the invoice)', 'Choose a saved person')}
-        ${party('client', 'To', 'Choose a saved client')}
-      </div>
-      <div class="intern-section">
-        <div class="intern-doc-title">Items</div>
-        <div class="inv-items-head" aria-hidden="true">
-          <span>S/N</span><span>Item</span><span>Description</span><span class="inv-amount-head">Amount</span><span></span>
-        </div>
-        <div class="inv-items"></div>
-        <div class="inv-total">
-          <button type="button" class="btn-secondary" data-act="add">Add Item</button>
-          <div><span>Total&ensp;</span><strong data-total>0.00</strong></div>
-        </div>
-      </div>
-      <div class="intern-section">
-        <div class="cl-name-option page-numbers">
-          <label class="page-numbers-toggle"><input type="checkbox" id="inv-paid" /><span>Payment Received</span></label>
-        </div>
-        <div class="inv-pay-fields" hidden>
-          <div class="ln-grid inv-three">
-            ${field('Amount Received', '<input type="text" id="inv-pay-amount" inputmode="decimal" placeholder="0.00" />')}
-            ${field('Date', '<input type="date" id="inv-pay-date" />')}
-            ${field('Time', '<input type="time" id="inv-pay-time" />')}
-          </div>
-          <div class="ln-grid inv-mode"></div>
-        </div>
-      </div>
-      ${field('Notes', '<textarea id="inv-notes" maxlength="2000" placeholder="Printed above the signature, e.g. 50% advance."></textarea>')}
-      <div class="letterhead-picker">
-        <div class="intern-doc-title">Letterhead</div>
-        <div class="letterhead-thumbs"></div>
-      </div>
-      <div class="form-actions form-actions-right">
-        ${existing ? '<button type="button" class="btn-ghost" data-act="back">Cancel</button>' : ''}
-        <button type="button" class="btn-primary" data-act="save">Save &amp; Download</button>
-      </div>`;
-    host.append(card);
-    const $in = (sel) => card.querySelector(sel);
-
-    // -- currency, items, total
-    const currency = $in('#inv-currency');
-    currency.value = existing?.currency || known.currency;
-    const code = () => currencyCode(currency.value || known.currency);
-    const items = $in('.inv-items');
-    const payAmount = $in('#inv-pay-amount');
-    let payTyped = Boolean(existing?.payment);    // until then it follows the total
-
-    function tidy(input) {
-      const n = toPaise(input.value);
-      if (n) input.value = money(n, code());
-    }
-    function retotal() {
-      let sum = 0;
-      items.querySelectorAll('.inv-item').forEach((row, i) => {
-        row.querySelector('.inv-sn').textContent = i + 1;
-        sum += toPaise(row.querySelector('.inv-amount').value);
-      });
-      $in('[data-total]').textContent = `${code()} ${money(sum, code())}`;
-      if (!payTyped) payAmount.value = sum ? money(sum, code()) : '';
-    }
-    function addItem(values = {}) {
-      const row = el('div', 'inv-item');
-      row.innerHTML = `
-        <div class="inv-sn"></div>
-        <label>Item</label><textarea class="inv-name" maxlength="200" aria-label="Item" placeholder="Professional Fees"></textarea>
-        <label>Description</label><textarea class="inv-desc" maxlength="2000" aria-label="Description" placeholder="Towards…"></textarea>
-        <label>Amount</label><input type="text" class="inv-amount" inputmode="decimal" aria-label="Amount" placeholder="0.00" />
-        <button type="button" class="icon-btn icon-danger" title="Remove item"><i class="fa-solid fa-trash" aria-hidden="true"></i><span class="sr-only">Remove item</span></button>`;
-      row.querySelector('.inv-name').value = values.item || '';
-      row.querySelector('.inv-desc').value = values.description || '';
-      const amount = row.querySelector('.inv-amount');
-      amount.value = values.amount ? money(toPaise(values.amount), code()) : '';
-      amount.addEventListener('input', retotal);
-      amount.addEventListener('blur', () => tidy(amount));
-      row.querySelector('button').addEventListener('click', () => {
-        row.remove();
-        if (!items.children.length) addItem(); else retotal();
-      });
-      items.append(row);
-      retotal();
-      return row;
-    }
-    (existing?.items?.length ? existing.items : [{}]).forEach(addItem);
-    $in('[data-act="add"]').addEventListener('click', () => addItem().querySelector('.inv-name').focus());
-    currency.addEventListener('input', retotal);
-    currency.addEventListener('blur', () => {
-      if (!currency.value.trim()) currency.value = known.currency;
-      card.querySelectorAll('.inv-amount, #inv-pay-amount').forEach(tidy);
-      retotal();
-    });
-
-    // -- people
-    Object.keys(PERSON).forEach((key) => {
-      const box = (k) => $in(`[data-${key}="${k}"]`);
-      const fill = (p) => PERSON[key].forEach(([k]) => { box(k).value = p[k] || ''; });
-      if (existing) fill(existing[key]);
-      const pick = $in(`[data-pick="${key}"]`);
-      if (!pick) return;
-      const list = known[key === 'client' ? 'clients' : 'signatories'];
-      list.forEach((p, i) => { const o = el('option'); o.value = String(i); o.textContent = p.name; pick.append(o); });
-      pick.addEventListener('change', () => { if (pick.value) fill(list[Number(pick.value)]); });
-    });
-
-    // -- payment
-    const paid = $in('#inv-paid');
-    const mode = $in('.inv-mode');
-    const typed = { ...(existing?.payment || {}) };   // survives switching the mode
-    function drawMode(name) {
-      mode.innerHTML = `<div class="ln-field"><span>Mode of Payment</span><select id="inv-mode">
-        <option value="">Choose…</option>${known.modes.map((m) => `<option>${escapeHtml(m.name)}</option>`).join('')}</select></div>`;
-      const fields = known.modes.find((m) => m.name === name)?.fields || [];
-      fields.forEach((f) => {
-        const wrap = el('div');
-        wrap.innerHTML = field(f.label, f.key === 'dated' ? '<input type="date" id="inv-dated" />'
-          : `<input type="text" data-pay="${f.key}" maxlength="${f.key === 'card' ? 4 : 80}"${f.key === 'card' ? ' inputmode="numeric" placeholder="Last 4 digits"' : ''} />`);
-        mode.append(wrap.firstElementChild);
-        const input = mode.querySelector(`[data-pay="${f.key}"]`);
-        if (input) {
-          input.value = typed[f.key] || '';
-          input.addEventListener('input', () => { typed[f.key] = input.value; });
-        }
-      });
-      if (mode.querySelector('#inv-dated')) initIndianDateField('inv-dated', typed.dated || '');
-      const select = mode.querySelector('#inv-mode');
-      select.value = name;
-      select.addEventListener('change', () => {
-        typed.dated = document.getElementById('inv-dated')?.value || typed.dated;
-        drawMode(select.value);
-      });
-      convertAllSelectsToLLD(mode);
-    }
-    drawMode(existing?.payment?.mode || '');
-    paid.addEventListener('change', () => { $in('.inv-pay-fields').hidden = !paid.checked; });
-    if (existing?.payment) {
-      paid.checked = true;
-      $in('.inv-pay-fields').hidden = false;
-      payAmount.value = money(toPaise(existing.payment.amount), code());
-      $in('#inv-pay-time').value = existing.payment.paid_time || '';
-    }
-    payAmount.addEventListener('input', () => { payTyped = payAmount.value.trim() !== ''; });
-    payAmount.addEventListener('blur', () => tidy(payAmount));
-
-    // -- the rest
-    initIndianDateField('inv-date', existing ? dmyToIso(existing.invoice_date) : todayIso());
-    initIndianDateField('inv-pay-date', existing?.payment ? existing.payment.paid_on : todayIso());
-    $in('#inv-notes').value = existing?.notes || '';
-    const number = $in('#inv-number');
-    if (existing) {
-      number.value = existing.number;
-      number.disabled = true;
-    } else {
-      getJSON('/api/invoices/next-number').then((d) => { if (!number.value) number.value = d.invoice_number; }).catch(() => {});
-    }
-    convertAllSelectsToLLD(card);
-    const chosenCase = casePicker(card, existing
-      ? { year: existing.case_year, month: existing.case_month, name: existing.case_name }
-      : { year: host.dataset.caseYear, month: host.dataset.caseMonth, name: host.dataset.caseName });
-    const chosenLetterhead = letterheads($in('.letterhead-thumbs'), existing?.letterhead_id ?? null);
-
-    $in('[data-act="back"]')?.addEventListener('click', manageForm);
-    const save = $in('[data-act="save"]');
-    save.addEventListener('click', async () => {
-      const picked = chosenCase();
-      if (picked.case_year && !picked.case_name) { alert('Choose the case, or set Year back to “Year”.'); return; }
-      const person = (key) => Object.fromEntries(PERSON[key].map(([k]) => [k, $in(`[data-${key}="${k}"]`).value]));
-      const payload = {
-        ...picked,
-        invoice_number: number.value,
-        invoice_date: document.getElementById('inv-date').value,
-        currency: currency.value,
-        signatory: person('signatory'),
-        client: person('client'),
-        items: Array.from(items.children, (row) => ({
-          item: row.querySelector('.inv-name').value,
-          description: row.querySelector('.inv-desc').value,
-          amount: row.querySelector('.inv-amount').value,
-        })),
-        payment: null,
-        notes: $in('#inv-notes').value,
-        letterhead_id: chosenLetterhead(),
-      };
-      if (paid.checked) {
-        payload.payment = {
-          amount: payAmount.value,
-          paid_on: document.getElementById('inv-pay-date').value,
-          paid_time: $in('#inv-pay-time').value,
-          mode: mode.querySelector('#inv-mode').value,
-          dated: document.getElementById('inv-dated')?.value || '',
-        };
-        mode.querySelectorAll('[data-pay]').forEach((i) => { payload.payment[i.dataset.pay] = i.value; });
-      }
-      save.disabled = true;
-      try {
-        const r = await fetch(existing ? `/api/invoices/${existing.id}` : '/invoice/save', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': _csrfToken() },
-          body: JSON.stringify(payload),
-        });
-        if (!r.ok) {
-          const data = await r.json().catch(() => ({}));
-          alert(data.msg || 'The invoice could not be saved.');
-          return;
-        }
-        const id = existing ? existing.id : r.headers.get('X-Invoice-Id');
-        const a = el('a');
-        a.href = `/api/invoices/${id}/pdf?download=1`;
-        a.download = '';
-        document.body.append(a);
-        a.click();
-        a.remove();
-        setActive(manageCard, [newCard]);
-        manageForm();
-      } catch (err) {
-        alert(`The invoice could not be saved: ${err.message || err}`);
-      } finally {
-        save.disabled = false;
-      }
-    });
-  }
-
-  // ---- Year / Month / Case -------------------------------------------------
-  function casePicker(card, start) {
-    const [year, month, name] = ['year', 'month', 'name'].map((k) => card.querySelector(`[data-case="${k}"]`));
-    const fill = (sel, first, list) => {
-      sel.innerHTML = '';
-      [first, ...list].forEach((v, i) => { const o = el('option'); o.value = i ? v : ''; o.textContent = v; sel.append(o); });
-      sel.value = '';
-      sel.disabled = !list.length;
-    };
-    const months = async () => {
-      fill(name, 'Case (Petitioner v. Respondent)', []);
-      fill(month, 'Month', year.value ? (await getJSON(`/api/months?${new URLSearchParams({ year: year.value })}`)).months || [] : []);
-    };
-    const cases = async () => {
-      fill(name, 'Case (Petitioner v. Respondent)', month.value
-        ? (await getJSON(`/api/cases?${new URLSearchParams({ year: year.value, month: month.value })}`)).cases || [] : []);
-    };
-    year.addEventListener('change', months);
-    month.addEventListener('change', cases);
-    (async () => {
-      fill(year, 'Year', (await getJSON('/api/years')).years || []);
-      if (!start.year) return;
-      year.value = start.year; await months();
-      month.value = start.month; await cases();
-      name.value = start.name;
-    })().catch(() => {});
-    return () => ({ case_year: year.value, case_month: month.value, case_name: name.value });
-  }
+  });
 
   // ---- letterhead pictures ---------------------------------------------------
   function letterheads(box, start) {
     let chosen = start;
+    box.innerHTML = '';
     const add = (id, label, thumb) => {
       const tile = el('div', `letterhead-thumb${id === chosen ? ' selected' : ''}`);
       tile.tabIndex = 0;
@@ -368,33 +380,32 @@
     return () => chosen;
   }
 
-  // ---- Manage Invoices -------------------------------------------------------
-  async function manageForm() {
-    host.innerHTML = '';
-    const card = el('div', 'form-card');
-    card.innerHTML = `
-      <h3>Manage Invoices</h3>
-      <div class="form-grid"><input type="text" id="inv-search" class="full-span" placeholder="Search by client, case or invoice number…" aria-label="Search invoices" /></div>
-      <div class="results inv-list"></div>`;
-    host.append(card);
-    const list = card.querySelector('.inv-list');
+  // ---- Past Invoices ------------------------------------------------------------------
+  async function pastInvoices() {
+    const box = $id('invoice-list');
+    box.innerHTML = `
+      <div class="form-card">
+        <div class="form-grid"><input type="text" id="inv-search" class="full-span" placeholder="Search by client, case or invoice number…" aria-label="Search invoices" /></div>
+        <div class="results inv-list"></div>
+      </div>`;
+    show('list');
+    const list = box.querySelector('.inv-list');
     const say = (text) => { list.innerHTML = `<div class="result-item">${escapeHtml(text)}</div>`; };
-    let rows;
     try {
-      rows = (await getJSON('/api/invoices')).invoices;
+      known = await getJSON('/api/invoices');
     } catch (err) {
       say(err.message);
       return;
     }
     const draw = () => {
-      const q = card.querySelector('#inv-search').value.trim().toLowerCase();
-      const found = rows.filter((r) => [r.number, r.client.name, r.case_name, r.signatory.name]
+      const q = box.querySelector('#inv-search').value.trim().toLowerCase();
+      const found = known.invoices.filter((r) => [r.number, r.client.name, r.case_name, r.signatory.name]
         .some((v) => (v || '').toLowerCase().includes(q)));
       list.innerHTML = '';
-      if (!found.length) say(rows.length ? 'No invoice matches.' : 'No invoices yet.');
+      if (!found.length) say(known.invoices.length ? 'No invoice matches.' : 'No invoices yet.');
       found.forEach((r) => list.append(invoiceRow(r)));
     };
-    card.querySelector('#inv-search').addEventListener('input', draw);
+    box.querySelector('#inv-search').addEventListener('input', draw);
     draw();
   }
 
@@ -424,27 +435,15 @@
     view.addEventListener('click', () => openDocViewer({
       src, name: r.file || `Invoice ${r.number}.pdf`, downloadHref: `${src}?download=1`, opener: view }));
     icon('a', 'Download', 'fa-download').href = `${src}?download=1`;
-    icon('button', 'Edit', 'fa-pen').addEventListener('click', () => invoiceForm(r));
+    icon('button', 'Edit', 'fa-pen').addEventListener('click', () => openSheet(r));
     row.append(info, total, icons);
     return row;
   }
 
-  // ---- cards: choosing the active one again closes it --------------------------
-  [[newCard, manageCard, () => invoiceForm()], [manageCard, newCard, manageForm]].forEach(([card, other, open]) => {
-    const activate = () => {
-      if (card.classList.contains('active')) {
-        card.classList.remove('active');
-        card.setAttribute('aria-pressed', 'false');
-        host.innerHTML = '';
-        return;
-      }
-      setActive(card, [other]);
-      open();
-    };
-    card.addEventListener('click', activate);
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
-    });
-  });
-  if (host.dataset.caseName) newCard.click();     // came from a case
+  // ---- start -----------------------------------------------------------------------------
+  $id('add-invoice-item').addEventListener('click', () => addItem().querySelector('.item-field').focus());
+  $id('invoice-past').addEventListener('click', pastInvoices);
+  $id('invoice-new').addEventListener('click', () => openSheet());
+  at('[data-f="date"]').addEventListener('blur', (e) => tidyDate(e.target));
+  getJSON('/api/invoices').then((data) => { known = data; }).catch((err) => alert(err.message)).then(() => openSheet());
 })();

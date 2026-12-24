@@ -22,9 +22,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
   <link rel="stylesheet" href="{{ static_url('css/style.css') }}" />
-  <link rel="stylesheet" href="{{ static_url('css/legal_notice.css') }}" />
-  <link rel="stylesheet" href="{{ static_url('css/invoice.css') }}" />
   <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/Case_Organizer_logo.png') }}" />
+  <link rel="stylesheet" href="{{ static_url('css/invoice.css') }}" />
   {% include '_pwa_head.html' %}
 </head>
 <body data-role="{{ current_user.role if current_user else '' }}">
@@ -67,22 +66,92 @@
     <main class="home enter-animate">
       {% include "_flash.html" %}
 
-      <!-- Same as Interns: a card renders its form into #form-host below. -->
-      <section class="cards-grid" aria-label="Invoices">
-        <div id="card-invoice-new" class="card big selectable" role="button" tabindex="0" aria-pressed="false" aria-label="New Invoice">
-          <div class="icon"><i class="fa-solid fa-file-circle-plus"></i></div>
-          <div class="label">New Invoice</div>
-        </div>
-        <div id="card-invoice-manage" class="card big selectable" role="button" tabindex="0" aria-pressed="false" aria-label="Manage Invoices">
-          <div class="icon"><i class="fa-solid fa-file-invoice"></i></div>
-          <div class="label">Manage Invoices</div>
-        </div>
-      </section>
-
-      <section id="form-host" aria-live="polite"
+      <section class="invoice-page" id="invoice-page" aria-label="Invoice"
                data-case-year="{{ case_context.year if case_context else '' }}"
                data-case-month="{{ case_context.month if case_context else '' }}"
-               data-case-name="{{ case_context.case if case_context else '' }}"></section>
+               data-case-name="{{ case_context.case if case_context else '' }}">
+        <h1 id="invoice-heading">New Invoice</h1>
+
+        <div class="invoice-case-banner" id="invoice-case" hidden></div>
+
+        <div class="letterhead-picker" id="letterhead-picker">
+          <h3>Letterhead</h3>
+          <div class="letterhead-thumbs" id="letterhead-thumbs"></div>
+        </div>
+
+        <div class="invoice-actions">
+          <button id="invoice-download" class="btn-primary" type="button">
+            <i class="fa-solid fa-file-arrow-down"></i> Download &amp; Save Invoice
+          </button>
+          <button id="invoice-new" class="btn-secondary" type="button" hidden>New Invoice</button>
+          <button id="invoice-past" class="btn-ghost" type="button">Past Invoices</button>
+        </div>
+
+        <!-- The invoice itself: click any text and type. It is laid out like the
+             printed one; whatever is left empty is not printed. -->
+        <div class="invoice-box" id="invoice-sheet">
+          <div class="invoice-title"><span>INVOICE</span></div>
+          <div class="invoice-meta">
+            <div><span class="meta-label">Invoice #</span>
+              <span class="invoice-field" contenteditable="true" data-f="number" data-placeholder="Automatic"></span></div>
+            <div><span class="meta-label">Date</span>
+              <span class="invoice-field" contenteditable="true" data-f="date" data-placeholder="DD-MM-YYYY"></span></div>
+          </div>
+
+          <div class="invoice-parties">
+            <div class="party-block">
+              <p class="party-heading">From</p>
+              <p><span class="invoice-field" contenteditable="true" data-signatory="name" data-placeholder="Advocate Name"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-signatory="designation" data-placeholder="Designation"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-signatory="firm" data-placeholder="Firm"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-signatory="email" data-placeholder="Email"></span></p>
+            </div>
+            <div class="party-block party-recipient">
+              <p class="party-heading">To</p>
+              <p><span class="invoice-field" contenteditable="true" data-client="name" data-placeholder="Client Name"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-client="address" data-placeholder="Address"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-client="phone" data-placeholder="Phone"></span></p>
+              <p><span class="invoice-field" contenteditable="true" data-client="email" data-placeholder="Email"></span></p>
+            </div>
+          </div>
+
+          <table class="invoice-table" aria-label="Invoice items">
+            <thead>
+              <tr class="heading">
+                <th scope="col" style="width: 10%;">S/N</th>
+                <th scope="col" style="width: 26%;">Item</th>
+                <th scope="col" style="width: 41%;">Description</th>
+                <th scope="col" style="width: 23%;">Amount (<span data-code>INR</span>)</th>
+              </tr>
+            </thead>
+            <tbody id="invoice-items"></tbody>
+            <tfoot>
+              <tr class="total">
+                <td colspan="3" class="total-label">Total</td>
+                <td class="total-value"><span id="invoice-total">0.00</span></td>
+              </tr>
+            </tfoot>
+          </table>
+          <button type="button" class="invoice-add" id="add-invoice-item">+ Add Item</button>
+
+          <table class="invoice-details" aria-label="Payment details">
+            <thead><tr><th colspan="2">Payment / Transaction Details</th></tr></thead>
+            <tbody id="invoice-payment"></tbody>
+          </table>
+
+          <table class="invoice-details" aria-label="Notes">
+            <thead><tr><th>Notes</th></tr></thead>
+            <tbody><tr><td><div class="invoice-field description-field" contenteditable="true" data-f="notes" data-placeholder="Anything to add, e.g. 50% advance"></div></td></tr></tbody>
+          </table>
+
+          <div class="invoice-sign">
+            <strong data-sign="name"></strong>
+            <span data-sign="under"></span>
+          </div>
+        </div>
+
+        <div id="invoice-list" hidden></div>
+      </section>
     </main>
   </div>
 
