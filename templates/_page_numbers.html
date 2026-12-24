@@ -1,0 +1,13 @@
+{# Optional "Page 1 of 3" at the foot of every page, laid out like the
+   Petitioner / Respondent rows in Search. Behaviour: initPageNumbers() in
+   main.js. Used by Letterhead and Legal Notices, inside the PDF card. #}
+<div class="cl-name-option page-numbers" id="page-numbers">
+  <input type="checkbox" id="pn-enabled" />
+  <span><label for="pn-enabled">Page Numbers</label></span>
+  <select id="pn-position" aria-label="Page number position" disabled>
+    <option value="left">Bottom Left</option>
+    <option value="center" selected>Bottom Centre</option>
+    <option value="right">Bottom Right</option>
+  </select>
+</div>
+<p class="page-numbers-hint" id="pn-hint" aria-live="polite" hidden></p>

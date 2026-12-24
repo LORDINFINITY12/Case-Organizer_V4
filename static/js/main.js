@@ -2019,6 +2019,59 @@ function initYearDropdown(wrapperId, hiddenInputId, startYear) {
 }
 
 // ------------- Results renderer (authoritative) ----------------
+// ---------- Page numbers control (Letterhead, Legal Notices) ----------
+// Wires templates/_page_numbers.html. value() is '' when unticked, otherwise
+// 'left' | 'center' | 'right'. setLetterhead(id) looks up where the number
+// would land on that letterhead; margin() is the bottom margin (cm) it needs,
+// or null when there is nothing to say. onChange fires whenever either moves.
+function initPageNumbers(onChange) {
+  const box = document.getElementById('pn-enabled');
+  const select = document.getElementById('pn-position');
+  const hint = document.getElementById('pn-hint');
+  if (!box || !select) return { value: () => '', margin: () => null, setLetterhead: () => {} };
+  let info = null;                         // { bottom_cm, taken: [positions] }
+  let seq = 0;
+
+  const value = () => (box.checked ? select.value : '');
+  const margin = () => (box.checked && info ? info.bottom_cm : null);
+
+  function render() {
+    select.disabled = !box.checked;
+    if (hint) {
+      hint.hidden = !(info && info.taken.includes(value()));
+      hint.textContent = 'This letterhead already has text there. The number will print over it.';
+    }
+  }
+  function changed() {
+    render();
+    if (typeof onChange === 'function') onChange();
+  }
+
+  box.addEventListener('change', changed);
+  select.addEventListener('change', changed);
+  convertSelectToLLD(select);
+  // Browsers restore form fields on reload; start from the state shown here.
+  // No onChange yet: the caller is still waiting for the object returned below.
+  box.checked = false;
+  select.value = 'center';
+  render();
+
+  async function setLetterhead(id) {
+    const mine = ++seq;
+    info = null;
+    if (id !== null && id !== undefined) {
+      try {
+        const r = await fetch(`/api/letterheads/${id}/page-numbers`);
+        const d = await r.json();
+        if (mine !== seq) return;          // a newer choice won
+        info = d.ok ? d : null;
+      } catch (e) { /* numbering still works; only the hint is missing */ }
+    }
+    if (mine === seq) changed();
+  }
+  return { value, margin, setLetterhead };
+}
+
 // ---------- Document viewer (shared pop-up) ----------
 // One viewer for every in-app preview: search results, case briefs and the
 // Interns documents. PDFs show in a frame and images as images; a Word file

@@ -696,6 +696,25 @@ input, select, textarea {
     opacity: 0.6;
     cursor: not-allowed;
 }
+/* The same row for an on/off option with a dropdown beside it. */
+.cl-name-option input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    min-height: 18px;
+    margin: 0;
+    accent-color: var(--accent);
+    flex: 0 0 auto;
+}
+.cl-name-option .ll-dropdown {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.cl-name-option .ll-dropdown-trigger {
+    display: flex;
+    align-items: center;
+    padding: 8px 32px 8px 10px;
+    border-radius: 10px;
+}
 
 /* Cards */
 .cards-grid {
@@ -4322,6 +4341,7 @@ input[type="number"].year-input {
         width: auto !important;
         white-space: nowrap;
     }
+    .cl-name-option .ll-dropdown { grid-column: 1 / -1; grid-row: 2; }
     .cl-name-option input[type="text"] {
         grid-column: 1 / -1; grid-row: 2;
         width: 100% !important;

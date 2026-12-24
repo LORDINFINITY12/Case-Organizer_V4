@@ -131,6 +131,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function refreshMargins() {
+    const forLetterhead = selectedLetterheadId;
     try {
       const r = await fetch('/api/legal-notices/margins', {
         method: 'POST',
@@ -139,6 +140,7 @@ document.addEventListener('DOMContentLoaded', () => {
           letterhead_id: selectedLetterheadId,
           font_size: fontSizeEl?.value || '12',
           side_margin: sideMarginEl?.value || 'moderate',
+          page_numbers: pageNumbers.value(),
           recipient_name: document.getElementById('ln-recipient-name')?.value || '',
           relation_type: relTypeEl?.value || '',
           relation_value: relValueEl?.value || '',
@@ -151,6 +153,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }),
       });
       const data = await r.json();
+      if (forLetterhead !== selectedLetterheadId) return;   // switched meanwhile
       liveMargins = data && data.ok ? data : null;
     } catch (e) {
       liveMargins = null;
@@ -194,6 +197,7 @@ document.addEventListener('DOMContentLoaded', () => {
         + 'at the top for the recipient block and the notice number.</p>';
     }
   }
+  const pageNumbers = initPageNumbers(scheduleMarginRefresh);
   applyMarginGuidance(null);   // default state: "None" selected
 
   async function loadLetterheads() {
@@ -243,7 +247,12 @@ document.addEventListener('DOMContentLoaded', () => {
     selectedLetterheadId = id;
     thumbsContainer.querySelectorAll('.letterhead-thumb').forEach(el => el.classList.remove('selected'));
     card.classList.add('selected');
+    // The live figures belong to the previous letterhead: drop them, show this
+    // one's defaults, then measure it against the form as filled in.
+    liveMargins = null;
     applyMarginGuidance(id);
+    pageNumbers.setLetterhead(id);
+    scheduleMarginRefresh();
   }
 
   loadLetterheads();
@@ -305,6 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
     fd.append('organisation', isOrgCapacity() ? (orgEl?.value || '') : '');
     fd.append('font_size', fontSizeEl?.value || '12');
     fd.append('side_margin', sideMarginEl?.value || 'moderate');
+    fd.append('page_numbers', pageNumbers.value());
     fd.append('address_line1', addr1El?.value || '');
     fd.append('address_line2', addr2El?.value || '');
     fd.append('contact', contactEl?.value || '');

@@ -34,11 +34,12 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!marginsBox) return;
     const m = (id === null || id === undefined) ? null : letterheadMargins[id];
     if (m && typeof m.top_cm === 'number') {
+      const bottomCm = pageNumbers.margin() ?? m.bottom_cm;
       marginsBox.className = 'ln-margins ln-margins-exact';
       marginsBox.innerHTML =
         '<div class="ln-margins-title"><i class="fa-solid fa-ruler-combined"></i> Margins for this letterhead</div>'
         + '<ul>'
-        + `<li><strong>Every page</strong> — top <strong>${fmtCm(m.top_cm)}&nbsp;cm</strong>, bottom <strong>${fmtCm(m.bottom_cm)}&nbsp;cm</strong></li>`
+        + `<li><strong>Every page</strong> — top <strong>${fmtCm(m.top_cm)}&nbsp;cm</strong>, bottom <strong>${fmtCm(bottomCm)}&nbsp;cm</strong></li>`
         + '</ul>'
         + '<p>Set these margins in your document so the text clears the letterhead’s header and footer on every page.</p>';
     } else if (id !== null && id !== undefined) {
@@ -54,9 +55,11 @@ document.addEventListener('DOMContentLoaded', () => {
       marginsBox.innerHTML =
         '<div class="ln-margins-title"><i class="fa-solid fa-circle-info"></i> No letterhead selected</div>'
         + '<p>Pick a letterhead above to see the exact top and bottom margins it needs. '
-        + 'With <strong>None</strong> selected, your PDF is returned unchanged.</p>';
+        + 'With <strong>None</strong> selected, your PDF is returned '
+        + (pageNumbers.value() ? 'with page numbers only.</p>' : 'unchanged.</p>');
     }
   }
+  const pageNumbers = initPageNumbers(() => applyMarginGuidance(selectedLetterheadId));
   applyMarginGuidance(null);   // default state: "None" selected
 
   async function loadLetterheads() {
@@ -107,6 +110,7 @@ document.addEventListener('DOMContentLoaded', () => {
     thumbsContainer.querySelectorAll('.letterhead-thumb').forEach(el => el.classList.remove('selected'));
     card.classList.add('selected');
     applyMarginGuidance(id);
+    pageNumbers.setLetterhead(id);
   }
 
   loadLetterheads();
@@ -157,6 +161,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (selectedLetterheadId !== null && selectedLetterheadId !== undefined) {
       fd.append('letterhead_id', String(selectedLetterheadId));
     }
+
+    fd.append('page_numbers', pageNumbers.value());
 
     downloadBtn.disabled = true;
     const originalHtml = downloadBtn.innerHTML;

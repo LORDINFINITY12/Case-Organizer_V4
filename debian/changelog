@@ -1,3 +1,15 @@
+case-organizer (4.11) stable; urgency=medium
+
+  * Documents put on a letterhead can be numbered. Letterhead and Legal
+    Notices have a Page Numbers tick box under the PDF, off by default, that
+    prints "Page 1 of 3" in the footer of every page: bottom centre, or in the
+    bottom left or right corner on the Moderate side margin. The positions are
+    the same on every letterhead; a note appears when one is already taken.
+  * Legal Notices kept showing the previous letterhead's margins after another
+    was picked. They now follow the letterhead that is selected.
+
+ -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 00:14:41 +0530
+
 case-organizer (4.10) stable; urgency=medium
 
   * New Interns page, reached from the account menu by admins and staff (intern

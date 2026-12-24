@@ -5838,6 +5838,19 @@ def api_letterheads():
     return jsonify({"ok": True, "letterheads": items})
 
 
+@app.get("/api/letterheads/<int:lid>/page-numbers")
+@require_login_api
+def api_letterhead_page_numbers(lid: int):
+    """Bottom margin (cm) with page numbers on, and which positions are taken."""
+    import math
+    need = _page_number_bottom_margin(_measure_letterhead_margins(lid))
+    return jsonify({
+        "ok": True,
+        "bottom_cm": math.ceil(need) / 10.0 if need else None,
+        "taken": [p for p in _PAGE_NUMBER_POSITIONS if _page_number_covers_artwork(lid, p)],
+    })
+
+
 @app.post("/api/letterheads/upload")
 @require_admin_api
 def api_letterheads_upload():
@@ -6039,6 +6052,111 @@ def _apply_letterhead_to_pdf(content_buffer: BytesIO, letterhead_path: Optional[
     except Exception:
         content_buffer.seek(0)
         return content_buffer
+
+
+# ---- Page numbers ("Page 1 of 3") ----------------------------------------
+# Optional, for documents put on a letterhead.  The positions are fixed and the
+# same on every letterhead: left and right sit on the Moderate side margins and
+# centre is the middle of the page, all at one height inside the footer.  The
+# letterhead's artwork never moves them; it is only looked at to warn when a
+# position already has something printed there.
+_PAGE_NUMBER_POSITIONS = ("center", "left", "right")
+_PN_FONT_PT = 10
+_PN_TEXT_MM = 3.6        # height one line of 10 pt figures occupies
+_PN_GAP_MM = 1.5         # air between the number and the document's text
+_PN_SIDE_MM = 19.1       # left / right inset, the Moderate side margin
+_PN_WIDTH_MM = 26.0      # room for "Page 100 of 100"
+_PN_BASELINE_MM = 10.0   # height above the bottom edge of the page
+
+
+def _page_number_position(value: Any) -> str:
+    """Coerce a requested position to a known one; '' means no numbering."""
+    key = str(value or "").strip().lower()
+    return key if key in _PAGE_NUMBER_POSITIONS else ""
+
+
+def _page_number_bottom_margin(measured: Optional[Dict[str, float]]) -> Optional[float]:
+    """Bottom margin (mm) that clears both the footer and a page number."""
+    if not measured:
+        return None
+    return max(measured["bottom_margin_mm"], _PN_BASELINE_MM + _PN_TEXT_MM + 2 * _PN_GAP_MM)
+
+
+def _page_number_covers_artwork(letterhead_id, position: str) -> bool:
+    """True when the letterhead already has something printed at *position*."""
+    path = _resolve_letterhead_path(letterhead_id)
+    if not path:
+        return False
+    kind = "pdf" if path.suffix.lower() == ".pdf" else "image"
+    thumb = _get_or_create_thumbnail(path, _letterheads_dir() / ".thumbs", int(letterhead_id), kind)
+    if not thumb:
+        return False
+    page_w_mm = _A4_PT[0] / _PT_PER_MM
+    left = {"left": _PN_SIDE_MM,
+            "center": (page_w_mm - _PN_WIDTH_MM) / 2,
+            "right": page_w_mm - _PN_SIDE_MM - _PN_WIDTH_MM}[position]
+    from PIL import Image
+    with Image.open(thumb) as im:
+        im = im.convert("L")
+        across, down = im.width / page_w_mm, im.height / _A4_HEIGHT_MM
+        spot = im.crop((int(left * across),
+                        int(im.height - (_PN_BASELINE_MM + _PN_TEXT_MM) * down),
+                        int((left + _PN_WIDTH_MM) * across),
+                        int(im.height - _PN_BASELINE_MM * down)))
+        return spot.getextrema()[0] < _LH_CONTENT_THRESHOLD
+
+
+def _add_page_numbers(content: BytesIO, position: str) -> BytesIO:
+    """Print "Page N of M" at the bottom of every page of *content*.
+
+    A no-op when *position* is empty.  Unlike the letterhead merge this raises
+    on failure: a document the user asked to have numbered must not come back
+    quietly without numbers.
+    """
+    position = _page_number_position(position)
+    if not position:
+        content.seek(0)
+        return content
+
+    from pypdf import PdfReader, PdfWriter
+    from reportlab.pdfgen import canvas as _rl_canvas
+
+    baseline = _PN_BASELINE_MM * _PT_PER_MM
+    inset = _PN_SIDE_MM * _PT_PER_MM
+    font = _register_times_new_roman()
+
+    content.seek(0)
+    writer = PdfWriter(clone_from=content)
+    total = len(writer.pages)
+    for page in writer.pages:
+        if page.rotation:                    # number the page as it is read
+            page.transfer_rotation_to_content()
+
+    overlay = BytesIO()
+    c = _rl_canvas.Canvas(overlay)
+    for number, page in enumerate(writer.pages, 1):
+        width, height = float(page.cropbox.width), float(page.cropbox.height)
+        c.setPageSize((width, height))
+        c.setFont(font, _PN_FONT_PT)
+        label = f"Page {number} of {total}"
+        if position == "left":
+            c.drawString(inset, baseline, label)
+        elif position == "right":
+            c.drawRightString(width - inset, baseline, label)
+        else:
+            c.drawCentredString(width / 2, baseline, label)
+        c.showPage()
+    c.save()
+    overlay.seek(0)
+
+    for page, stamp in zip(writer.pages, PdfReader(overlay).pages):
+        # Some exporters give pages an origin other than (0, 0).
+        page.merge_translated_page(stamp, float(page.cropbox.left),
+                                   float(page.cropbox.bottom), over=True)
+    out = BytesIO()
+    writer.write(out)
+    out.seek(0)
+    return out
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -7409,7 +7527,8 @@ def generate_legal_notice_pdf(uploaded_bytes: bytes, notice: Dict[str, Any]) -> 
 
     # Letterhead behind every page
     letterhead_path = _resolve_letterhead_path(notice.get("letterhead_id"))
-    return _apply_letterhead_to_pdf(merged, letterhead_path)
+    on_letterhead = _apply_letterhead_to_pdf(merged, letterhead_path)
+    return _add_page_numbers(on_letterhead, notice.get("page_numbers"))
 
 
 # ---- POST /api/legal-notices/margins — live margin guidance --------------
@@ -7455,9 +7574,12 @@ def api_legal_notice_margins():
         "side_margin": side_key,
     }
     if measured:
+        bottom_mm = measured["bottom_margin_mm"]
+        if _page_number_position(data.get("page_numbers")):
+            bottom_mm = _page_number_bottom_margin(measured)
         payload.update({
             "top_cm": _ceil_cm(measured["top_margin_mm"]),
-            "bottom_cm": _ceil_cm(measured["bottom_margin_mm"]),
+            "bottom_cm": _ceil_cm(bottom_mm),
             "first_page_cm": _ceil_cm(
                 measured["top_margin_mm"] + _LN_BAND_GAP_MM + band_mm
                 + _LN_FIRST_PAGE_CLEARANCE_MM),
@@ -7529,6 +7651,7 @@ def legal_notice_save():
         "font_size": _ln_font_size(request.form.get("font_size")),
         "side_margin": _ln_side_margin_key(request.form.get("side_margin")),
         "letterhead_id": letterhead_id,
+        "page_numbers": _page_number_position(request.form.get("page_numbers")),
     }
 
     conn = get_app_db()
@@ -7754,10 +7877,12 @@ def letterhead_stamp():
     if not uploaded_bytes:
         return jsonify({"ok": False, "msg": "The uploaded PDF is empty."}), 400
 
-    letterhead_path = _resolve_letterhead_path(request.form.get("letterhead_id") or None)
+    letterhead_id = request.form.get("letterhead_id") or None
+    letterhead_path = _resolve_letterhead_path(letterhead_id)
 
     try:
         stamped = _apply_letterhead_to_pdf(BytesIO(uploaded_bytes), letterhead_path)
+        stamped = _add_page_numbers(stamped, request.form.get("page_numbers"))
     except Exception as exc:  # pragma: no cover - defensive
         log.exception("Letterhead stamping failed")
         return jsonify({"ok": False, "msg": f"PDF processing error: {exc}"}), 500

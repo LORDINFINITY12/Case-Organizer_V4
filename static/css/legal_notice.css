@@ -157,3 +157,8 @@
 :root[data-theme="dark"] .ln-addcase-hint code {
   background: #2a3240;
 }
+
+/* Page numbers: a .cl-name-option row under the drop box. */
+.page-numbers label { cursor: pointer; }
+.results:not(:empty) + .page-numbers { margin-top: 14px; }
+.page-numbers-hint { margin: 10px 0 0; font-size: 0.88rem; color: var(--muted, #6b7280); }
