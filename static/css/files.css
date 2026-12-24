@@ -294,7 +294,7 @@
     overflow-wrap: anywhere;
 }
 .files-toast.is-bad { background: #8c2b2b; }
-.files-toast-btn { padding: 4px 6px; border: 0; background: none; color: #9fc0ff; font-size: 14px; font-weight: 600; cursor: pointer; }
+.files-toast-btn { flex: none; white-space: nowrap; padding: 4px 6px; border: 0; background: none; color: #9fc0ff; font-size: 14px; font-weight: 600; cursor: pointer; }
 .files-uploads { position: fixed; right: 20px; bottom: 20px; z-index: 45; width: 360px; max-width: calc(100vw - 32px); border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.3); overflow: hidden; }
 .files-uploads-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 6px 6px 16px; border-bottom: 1px solid var(--line); }
 .files-uploads-list { max-height: 280px; overflow-y: auto; }
