@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +16,7 @@ from services.settings import settings_manager
 
 # Global schema version for the application database.
 _SCHEMA_VERSION = 14
+_UPGRADING = threading.Lock()           # one at a time: pages and the scheduler open it together
 
 # Reserved internal account used as the sender of automated notifications
 # (e.g. calendar reminder inbox messages posted from the scheduler thread).
@@ -1018,9 +1020,10 @@ def open_app_db_direct() -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON')
-    _ensure_schema(conn)
-    if conn.in_transaction:             # an upgrade is kept at once, not with the next save
-        conn.commit()
+    with _UPGRADING:
+        _ensure_schema(conn)
+        if conn.in_transaction:         # an upgrade is kept at once, not with the next save
+            conn.commit()
     return conn
 
 

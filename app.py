@@ -2904,11 +2904,11 @@ _CAL_MONTH_NAMES = {
 }
 
 
-def _valid_iso_date(value: str) -> bool:
+def _valid_iso_date(value: Any) -> bool:
     try:
         datetime.strptime(value or "", "%Y-%m-%d")
         return True
-    except ValueError:
+    except (TypeError, ValueError):
         return False
 
 
@@ -3075,12 +3075,14 @@ def _event_payload_error(data: dict, *, creating: bool) -> Optional[str]:
     if creating:
         if (data.get("event_type") or "") not in cal.VALID_EVENT_TYPES:
             return "Invalid event type"
+    if any(isinstance(data.get(k), (dict, list)) for k in ("status", "title", "purpose", "outcome", "notes", "order_text", "by_whom")):
+        return "Each box takes plain text"
     if "status" in data and data["status"] not in cal.VALID_STATUSES:
         return "Invalid status"
     for key in ("event_date", "filed_on", "recur_until"):
         if data.get(key) and not _valid_iso_date(data[key]):
             return f"Invalid {key}"
-    if creating and not data.get("event_date"):
+    if (creating or "event_date" in data) and not data.get("event_date"):
         return "Missing event_date"
     # Timing: an explicitly timed event needs a valid start; end must be valid
     # and not before start.
@@ -3109,8 +3111,8 @@ def _event_payload_error(data: dict, *, creating: bool) -> Optional[str]:
 @require_login_api
 def api_calendar_create_event():
     data = request.get_json(silent=True) or {}
-    year = (data.get("case_year") or "").strip()
-    month = (data.get("case_month") or "").strip()
+    year = str(data.get("case_year") or "").strip()
+    month = str(data.get("case_month") or "").strip()
     case_name = normalize_ws(data.get("case_name") or "")
 
     err = (_validate_case_triple(year, month, case_name, must_exist=True)
@@ -3402,7 +3404,7 @@ def api_calendar_record_appearance():
 
 def _case_from(source) -> tuple:
     """(year, month, name) of a case that is on the disk, or CourtError."""
-    case = tuple(normalize_ws(source.get(k) or "") for k in ("year", "month", "case"))
+    case = tuple(court.tidy(source.get(k)) for k in ("year", "month", "case"))
     err = _validate_case_triple(*case, must_exist=True)
     if err:
         raise court.CourtError(err)
@@ -3440,6 +3442,8 @@ def _case_api(view):
             get_app_db().rollback()
             missing = "not found" in str(exc) or "no longer there" in str(exc)
             return jsonify({"ok": False, "msg": str(exc)}), 404 if missing else 400
+        except OverflowError:                       # an id no database could have given
+            return jsonify({"ok": False, "msg": "That is no longer there."}), 404
     return wrapped
 
 
@@ -3511,10 +3515,13 @@ def api_case_save(conn, kind: str):
     kind, data = _case_kind(kind), _case_body()
     case = _case_from(data)
     if kind == "links" and any(data.get(k) for k in ("link_year", "link_month", "link_name")):
-        other = _case_from({"year": data.get("link_year"), "month": data.get("link_month"), "case": data.get("link_name")})
+        other = _case_from({k: court.tidy(data.get(f)) for k, f in
+                            (("year", "link_year"), ("month", "link_month"), ("case", "link_name"))})
         if other == case:
             raise court.CourtError("A case cannot come before itself.")
-    row_id = data.get("id") if isinstance(data.get("id"), int) else None
+    row_id = data.get("id")
+    if row_id is not None and type(row_id) is not int:      # or it would be added a second time
+        raise court.CourtError("The id must be a number.")
     row = court.save(conn, kind, case, data, row_id)
     conn.commit()
     return {"row": row}
@@ -3555,6 +3562,8 @@ def api_after_hearing(conn, event_id: int):
     if len(order) > 20000:
         raise court.CourtError("The order is too long. Attach it, and paste only the directions.")
     steps = []
+    if not isinstance(data.get("steps") or [], list):
+        raise court.CourtError("Send what has to be done as a list.")
     for step in data.get("steps") or []:
         if not isinstance(step, dict):
             raise court.CourtError("Nothing was sent.")

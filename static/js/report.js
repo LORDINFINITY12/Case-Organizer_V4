@@ -188,7 +188,7 @@
       document.body.append(a);
       a.click();
       a.remove();
-      tell('Saved in the case, in Office Reports.');
+      tell(`Saved in the case, in Office Reports.${/[\u0900-\u097f]/.test(sheet.textContent) ? ' Hindi letters are kept here, but the PDF cannot print them.' : ''}`);
     } catch (err) { tell(err.message, true); }
     saveBtn.disabled = false;
     saveBtn.classList.remove('is-busy');

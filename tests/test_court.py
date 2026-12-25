@@ -284,6 +284,20 @@ class TestAfterTheHearing:
         rel = page(staff)["hearings"][0]["order_rel"]
         assert rel.endswith("Order dated 11-06-2026 - Alpha v. Beta.pdf") and (root / rel).is_file()
 
+    def test_undoing_a_deletion_ties_everything_together_again(self, staff):
+        h = hearing(staff, PAST)
+        following = after(staff, h, outcome="Notice", next_date=SOON, steps=[{"what": "File reply"}])["next_hearing_id"]
+        before = page(staff)
+        gone = lambda i: call(staff, "delete", f"/api/calendar/events/{i}")["undo"]
+        back = lambda undo: call(staff, "post", "/api/calendar/events/restore", undo=undo)
+        for i in (h["id"], following):
+            back(gone(i))
+            assert [(x["id"], x["related_event_id"]) for x in page(staff)["hearings"]] == [(following, None), (h["id"], following)]
+            assert page(staff)["steps"] == before["steps"]
+        first, second = gone(h["id"]), gone(following)      # both, and back in the wrong order
+        back(first), back(second)
+        assert len(page(staff)["hearings"]) == 2
+
     def test_a_decided_case_has_no_next_date(self, staff):
         after(staff, hearing(staff, PAST), outcome="Allowed")
         assert page(staff)["hearings"][0]["status"] == "done" and page(staff)["next_hearing"] is None
@@ -486,6 +500,14 @@ class TestReport:
         assert len(call(known, "get", "/api/files/versions", rel=listed[0]["rel"])["versions"]) == 2
         assert self.report(known, id=first["id"])["notes"] == "Two"
 
+    def test_a_long_table_starts_where_there_is_room(self):
+        import re
+
+        pdf = reports.report_pdf(reports.clean({"listed_on": "28-12-2026", "title": "A v. B", "parties": [
+            {"name": f"Respondent {n}", "notice": "01-12-2026"} for n in range(60)]}))
+        first = words_in(pdf).split("Page 1")[0]
+        assert "Notice and Replies" in first and len(re.findall("Respondent ", first)) > 20
+
     def test_the_date_and_court_come_first(self):
         text = words_in(reports.report_pdf(reports.clean({
             "listed_on": "28-12-2026", "court": "Delhi High Court", "title": "A v. B",
@@ -527,6 +549,62 @@ def test_a_database_from_4_12_is_brought_up(tmp_path):
     D._ensure_schema(conn)
     court.save(conn, "court", KEY, SLP)
     assert court.next_hearings(conn, SOON)[0]["court"]["case_no"] == SLP["case_no"]
+
+
+def test_opening_it_together_upgrades_it_once(app):
+    import threading
+
+    from services import db as D
+
+    conn = D.open_app_db_direct()
+    for table in ("case_court", "case_parties", "case_applications", "case_links", "case_reports"):
+        conn.execute(f"DROP TABLE {table}")
+    for column in ("item_no", "court_room", "bench", "order_text", "by_whom"):
+        conn.execute(f"ALTER TABLE case_events DROP COLUMN {column}")
+    conn.execute("UPDATE app_meta SET value = '13' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    wrong, together = [], threading.Barrier(8)
+
+    def go():
+        together.wait()
+        try:
+            D.open_app_db_direct().close()
+        except Exception as exc:
+            wrong.append(exc)
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert wrong == []
+
+
+class TestWhatAProgramMaySend:
+    """An AI is not held to the boxes of a form."""
+
+    def test_numbers_and_lists_that_make_sense_are_taken(self, staff):
+        note(staff, case={**CASE, "year": int(CASE["year"])}, bench=["Justice P", "Justice Q"], case_no=7)
+        court_now = page(staff)["court"]
+        assert (court_now["judges"], court_now["case_no"]) == (["Justice P", "Justice Q"], "7")
+
+    @pytest.mark.parametrize("given", [{"name": {"a": 1}}, {"name": ["a"]}, {"id": "5", "name": "x"}, {"id": True, "name": "x"}])
+    def test_what_does_not_is_refused_and_nothing_is_added(self, staff, given):
+        note(staff, "parties", 400, **given)
+        assert page(staff)["parties"] == []
+
+    def test_an_impossible_id_is_not_found(self, staff):
+        note(staff, "parties", 404, id=10 ** 30, name="x")
+        call(staff, "delete", f"/api/case/parties/{10 ** 30}", 404)
+
+    def test_the_same_for_a_hearing(self, staff):
+        h = hearing(staff, PAST)
+        after(staff, h, 400, steps=5)
+        after(staff, h, 400, next_date=[1])
+        for bad in ({"event_date": None}, {"event_date": 5}, {"purpose": []}, {"bench": {"a": 1}}):
+            call(staff, "put", f"/api/calendar/events/{h['id']}", 400, **bad)
+        assert page(staff)["hearings"][0]["event_date"] == PAST
 
 
 def test_an_upgrade_is_kept_without_another_save(app):

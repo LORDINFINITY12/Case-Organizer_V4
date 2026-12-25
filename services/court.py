@@ -52,6 +52,8 @@ class CourtError(ValueError):
 
 
 def tidy(value: Any, longest: int = _LONGEST) -> str:
+    if isinstance(value, (dict, list)):
+        raise CourtError("Each box takes plain text.")
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     if len(text) > longest:
         raise CourtError("That is too long.")
@@ -63,7 +65,11 @@ def _squash(value: Any) -> str:
 
 
 def judges(bench: Any) -> List[str]:
-    """The names on a bench, presiding judge first, one to a line or by commas."""
+    """The names on a bench, presiding judge first: a list, one to a line or by commas."""
+    if isinstance(bench, list):
+        bench = "\n".join(tidy(n) for n in bench)
+    elif isinstance(bench, dict):
+        raise CourtError("Each box takes plain text.")
     names = [re.sub(r"\s+", " ", n).strip() for n in re.split(r"[\n,;]", str(bench or ""))]
     return [n for n in names if n]
 

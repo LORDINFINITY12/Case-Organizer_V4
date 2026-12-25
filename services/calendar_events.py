@@ -472,6 +472,9 @@ def snapshot_event(conn: sqlite3.Connection, event_id: int) -> Optional[Dict[str
     if row is None:
         return None
     snap: Dict[str, Any] = {"event": {k: row[k] for k in row.keys()}, "children": {}}
+    # The hearing before it and what had to be done after it lose their link with it.
+    snap["linked"] = [r["id"] for r in conn.execute(
+        "SELECT id FROM case_events WHERE related_event_id = ?", (event_id,))]
     for table in _EVENT_CHILD_TABLES:
         try:
             rows = conn.execute(
@@ -500,6 +503,8 @@ def restore_event(conn: sqlite3.Connection, snap: Mapping[str, Any]) -> Optional
 
     # The snapshot has been to the browser and back: only real columns count.
     ev = {k: v for k, v in ev.items() if k in _columns(conn, "case_events")}
+    if not conn.execute("SELECT 1 FROM case_events WHERE id = ?", (ev.get("related_event_id"),)).fetchone():
+        ev["related_event_id"] = None           # that one has been deleted since
     cols = list(ev)
     conn.execute(
         f"INSERT INTO case_events ({', '.join(cols)}) "
@@ -518,6 +523,10 @@ def restore_event(conn: sqlite3.Connection, snap: Mapping[str, Any]) -> Optional
                     f"VALUES ({', '.join('?' for _ in cols)})",
                     tuple(r[c] for c in cols),
                 )
+    for other in snap.get("linked") or []:
+        conn.execute("UPDATE case_events SET related_event_id = ? WHERE id = ? AND related_event_id IS NULL"
+                     " AND case_year IS ? AND case_month IS ? AND case_name IS ?",
+                     (event_id, other, ev.get("case_year"), ev.get("case_month"), ev.get("case_name")))
     return event_id
 
 

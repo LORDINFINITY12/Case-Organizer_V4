@@ -191,13 +191,13 @@ def report_pdf(data: Mapping[str, Any], font: str = "Times-Roman") -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table
+    from reportlab.platypus import CondPageBreak, Paragraph, SimpleDocTemplate, Spacer, Table
 
     side = 25.4 * mm
     width = A4[0] - 2 * side
     base = ParagraphStyle("b", fontName=font, fontSize=12, leading=15, spaceAfter=4)
     mid = ParagraphStyle("m", parent=base, alignment=1, spaceAfter=2)
-    head = ParagraphStyle("h", parent=base, spaceBefore=9, spaceAfter=3, keepWithNext=1)
+    head = ParagraphStyle("h", parent=base, spaceBefore=9, spaceAfter=3)
     order = ParagraphStyle("o", parent=base, leftIndent=36, rightIndent=24, alignment=4, spaceAfter=2)
     cell = ParagraphStyle("c", parent=base, fontSize=10.5, leading=12.5, spaceAfter=0)
 
@@ -240,6 +240,7 @@ def report_pdf(data: Mapping[str, Any], font: str = "Times-Roman") -> bytes:
     def part(title: str) -> None:
         nonlocal number
         number += 1
+        story.append(CondPageBreak(90))             # a heading is not left alone; a long table still runs on
         story.append(p(f"{number}. {title}", head, "b"))
 
     if data["hearings"]:
