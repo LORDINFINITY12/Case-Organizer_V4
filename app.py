@@ -2243,9 +2243,17 @@ def account_plugin():
             "authorizationServerBase": base, "baseScopes": list(oauth.SCOPES)}}}}}}
     data = BytesIO()
     folder = Path(app.root_path, app.template_folder, "plugin")
+    # ChatGPT refuses a second plugin of the same name, so each address has its own.
+    about = json.loads((folder / "plugin.json").read_text(encoding="utf-8"))
+    host = urlsplit(base).hostname.removeprefix("www.")
+    about["name"] = "case-organizer-" + re.sub(r"[^a-z0-9]+", "-", host)[:45].strip("-")
+    if host.count(".") > 1 and not host[0].isdigit():
+        about["extensions"]["com.openai"]["interface"]["displayName"] = f"Case Organizer {host.split('.')[0].title()}"[:30]
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-            z.write(path, path.relative_to(folder).as_posix())
+            if path.name != "plugin.json":
+                z.write(path, path.relative_to(folder).as_posix())
+        z.writestr("plugin.json", json.dumps(about, indent=2))
         z.writestr("mcp.json", json.dumps(server, indent=2))
     data.seek(0)
     return send_file(data, mimetype="application/zip", as_attachment=True, download_name="case-organizer-plugin.zip", max_age=0)
