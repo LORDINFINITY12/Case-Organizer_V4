@@ -557,7 +557,7 @@ class TestFiles:
         assert stranger.get(link).status_code == 404
 
     @pytest.mark.parametrize("url", ["http://files.oaiusercontent.com/x", "https://127.0.0.1/x", "https://oaiusercontent.com.evil.example/x", "file:///etc/passwd",
-                                     "https://a@files.oaiusercontent.com/x", "https://files.oaiusercontent.com:8443/x", "https://192.168.1.8/x", "", "https://["])
+                                     "https://a@files.oaiusercontent.com/x", "https://files.oaiusercontent.com:8443/x", "https://192.168.0.10/x", "", "https://["])
     def test_a_file_is_only_fetched_from_the_chat(self, gpt, case, url, monkeypatch):
         monkeypatch.setattr(mcp.urllib.request.OpenerDirector, "open", lambda *a, **k: pytest.fail("it was opened"))
         assert "not from the chat" in gpt.no("file_in_case", case=case, category="Brief", file={"download_url": url, "file_id": "f", "file_name": "x.pdf"})
