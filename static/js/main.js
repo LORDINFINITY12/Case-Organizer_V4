@@ -2800,8 +2800,13 @@ function renderCaseResults(list, query) {
     row.appendChild(info);
     row.appendChild(actions);
 
-    // Click the row to browse into the case directory
-    row.addEventListener('click', () => {
+    // Click the row to open the case under it; its folders are on Browse Files
+    row.addEventListener('click', (e) => {
+      const peek = actions.querySelector('.ct-peek');
+      if (peek) {
+        if (!e.target.closest('.ct-quick')) peek.click();
+        return;
+      }
       dirSearchState.active = true;
       dirSearchState.searchRootPath = rec.rel;
       dirSearchState.currentPath = rec.rel;
