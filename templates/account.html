@@ -117,12 +117,13 @@
         {% if current_user.role != 'intern' %}
         <div class="settings-card is-full">
           <h2>Connected Apps</h2>
-          <label for="assistant-address">Address to give ChatGPT or Claude</label>
+          <label>ChatGPT: download the plugin and add it there. It then asks you to sign in here.</label>
+          <div><a class="btn-primary" href="{{ url_for('account_plugin') }}">Download Plugin</a></div>
+          <label for="assistant-address">Claude and others: give them this address</label>
           <div class="settings-line">
             <input id="assistant-address" type="text" readonly
                    value="{{ address ~ '/mcp' if address else 'Open Case Organizer at its https address to see it' }}">
             {% if address %}<button type="button" class="btn-secondary" id="copy-address">Copy</button>{% endif %}
-            <a class="btn-secondary" href="{{ url_for('account_plugin') }}">Download Plugin</a>
           </div>
           {% for c in connections %}
           <div class="connected-app">

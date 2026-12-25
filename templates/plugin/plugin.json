@@ -2,5 +2,16 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "case-organizer",
   "version": "4.15.0",
-  "description": "How a law office's work is done in Case Organizer: opening cases, filing papers, noting hearings, office reports and keeping calendars the same."
+  "description": "Work in your office's Case Organizer: cases, files, calendar, case law and office reports.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Case Organizer",
+        "shortDescription": "Your cases, files and hearings",
+        "longDescription": "Find and open cases, file papers, read orders, note hearings and next dates, keep calendars the same and make office reports, in your own Case Organizer. You sign in there and choose what it may do.",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
 }

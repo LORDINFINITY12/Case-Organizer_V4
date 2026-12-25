@@ -2230,14 +2230,23 @@ def assistant_file(token: str):
 @app.get("/account/plugin.zip")
 @require_login
 def account_plugin():
-    """The plugin to add to the assistant: how the office's work is done here."""
-    if g.current_user["role"] == "intern":
+    """The one file to add to ChatGPT: how the office's work is done, and this
+    server with its sign-in, which ChatGPT then has to go through."""
+    base = _own_address()
+    if g.current_user["role"] == "intern" or not base:
+        flash("Open Case Organizer at its https address to download the plugin.", "error")
         return redirect(url_for("account"))
+    server = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"case-organizer": {
+        "type": "streamable-http", "url": base + "/mcp", "extensions": {"com.openai": {"auth": {
+            "type": "oauth", "authorizationUrl": base + "/oauth/authorize", "tokenUrl": base + "/oauth/token",
+            "registrationUrl": base + "/oauth/register", "client": {"mode": "dcr"}, "resource": base + "/mcp",
+            "authorizationServerBase": base, "baseScopes": list(oauth.SCOPES)}}}}}}
     data = BytesIO()
     folder = Path(app.root_path, app.template_folder, "plugin")
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
         for path in sorted(p for p in folder.rglob("*") if p.is_file()):
             z.write(path, path.relative_to(folder).as_posix())
+        z.writestr("mcp.json", json.dumps(server, indent=2))
     data.seek(0)
     return send_file(data, mimetype="application/zip", as_attachment=True, download_name="case-organizer-plugin.zip", max_age=0)
 
