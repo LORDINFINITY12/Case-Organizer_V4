@@ -9,7 +9,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from services import chat
+from services import chat, oauth
 from services.db import get_app_db, SYSTEM_USER_EMAIL
 from services.security import hash_password, verify_password
 from services.court import tidy
@@ -102,6 +102,7 @@ def set_user_password(user_id: int, password: str) -> None:
         "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (hash_password(password), user_id),
     )
+    oauth.end_all(conn, user_id)        # assistants connect again, like any other device
     conn.commit()
 
 
@@ -176,6 +177,8 @@ def set_user_active(user_id: int, active: bool) -> None:
         "UPDATE users SET is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         (1 if active else 0, user_id),
     )
+    if not active:
+        oauth.end_all(conn, user_id)
     conn.commit()
 
 

@@ -113,6 +113,46 @@
             <button type="submit" class="btn-secondary">Update Password</button>
           </form>
         </div>
+
+        {% if current_user.role != 'intern' %}
+        <div class="settings-card is-full">
+          <h2>Connected Apps</h2>
+          <label for="assistant-address">Address to give ChatGPT or Claude</label>
+          <div class="settings-line">
+            <input id="assistant-address" type="text" readonly
+                   value="{{ address ~ '/mcp' if address else 'Open Case Organizer at its https address to see it' }}">
+            {% if address %}<button type="button" class="btn-secondary" id="copy-address">Copy</button>{% endif %}
+            <a class="btn-secondary" href="{{ url_for('account_plugin') }}">Download Plugin</a>
+          </div>
+          {% for c in connections %}
+          <div class="connected-app">
+            <div class="settings-line">
+              <div>
+                <strong>{{ c.name }}</strong>
+                <p>{{ 'Can read and change' if 'write' in c.scope else 'Can only read' }}. Connected {{ when(c.created_at) }}.
+                  {{ 'Last used ' ~ when(c.last_used_at) ~ '.' if c.last_used_at else 'Not used yet.' }}</p>
+              </div>
+              <form method="post">
+                {{ csrf_input }}
+                <input type="hidden" name="form_name" value="disconnect">
+                <input type="hidden" name="connection" value="{{ c.id }}">
+                <button type="submit" class="btn-secondary">Disconnect</button>
+              </form>
+            </div>
+            {% if c.changes %}
+            <details>
+              <summary>What it changed</summary>
+              <table>
+                {% for x in c.changes %}<tr><td>{{ when(x.at) }}</td><td>{{ x.what }}</td></tr>{% endfor %}
+              </table>
+            </details>
+            {% endif %}
+          </div>
+          {% else %}
+          <p>Nothing is connected.</p>
+          {% endfor %}
+        </div>
+        {% endif %}
       </div>
     </main>
   </div>
@@ -120,6 +160,15 @@
   <script nonce="{{ csp_nonce }}">
     window.CaseOrg = Object.assign(window.CaseOrg || {}, {
       isAdmin: {{ 'true' if current_user and current_user.role == 'admin' else 'false' }}
+    });
+  </script>
+  <script nonce="{{ csp_nonce }}">
+    document.getElementById('copy-address')?.addEventListener('click', (e) => {
+      const button = e.currentTarget;
+      document.getElementById('assistant-address').select();
+      if (!document.execCommand('copy')) return;      // it stays selected, to copy by hand
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy'; }, 1500);
     });
   </script>
   <script src="{{ static_url('js/main.js') }}"></script>

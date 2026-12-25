@@ -901,6 +901,20 @@ input, select, textarea {
 .settings-card h2 {
     margin: 0;
 }
+.settings-card p { margin: 0; }
+.settings-line > a { text-decoration: none; font-size: 13.333px; }
+.connected-app { border-top: 1px solid var(--input-border, #e6e8ef); padding-top: 12px; }
+.connected-app .settings-line { justify-content: space-between; align-items: center; }
+.connected-app summary { cursor: pointer; margin-top: 8px; }
+.connected-app td { padding: 4px 16px 4px 0; vertical-align: top; }
+.connected-app td:first-child { white-space: nowrap; }
+.connect-form label { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; align-items: center; text-align: left; }
+.connect-form input { width: auto; margin: 0; }
+.connect-form small { grid-column: 2; color: var(--muted); }
+@media (max-width: 640px) {
+    .settings-line { flex-wrap: wrap; }
+    #assistant-address { flex-basis: 100%; }
+}
 .settings-card form {
     display: grid;
     gap: 10px;

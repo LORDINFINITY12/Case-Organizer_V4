@@ -15,7 +15,7 @@ from services.settings import settings_manager
 
 
 # Global schema version for the application database.
-_SCHEMA_VERSION = 16
+_SCHEMA_VERSION = 17
 _UPGRADING = threading.Lock()           # one at a time: pages and the scheduler open it together
 
 # Reserved internal account used as the sender of automated notifications
@@ -116,6 +116,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if current_version < 16:
         _migrate_to_v16(conn)
         current_version = 16
+
+    if current_version < 17:
+        _migrate_to_v17(conn)
+        current_version = 17
 
     if current_version != _SCHEMA_VERSION:
         # Placeholder for future migrations.
@@ -1111,6 +1115,63 @@ def _migrate_to_v16(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '16') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+
+
+def _migrate_to_v17(conn: sqlite3.Connection) -> None:
+    """Assistants that may act for a person (services/oauth.py), and what they changed."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+            id          TEXT PRIMARY KEY,
+            redirects   TEXT NOT NULL,
+            created_at  INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS oauth_grants (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            client_id     TEXT NOT NULL,
+            name          TEXT NOT NULL,
+            scope         TEXT NOT NULL,
+            created_at    INTEGER NOT NULL,
+            last_used_at  INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS oauth_secrets (
+            hash        TEXT PRIMARY KEY,
+            grant_id    INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+            kind        TEXT NOT NULL,
+            expires_at  INTEGER NOT NULL,
+            used_at     INTEGER,
+            challenge   TEXT,
+            redirect    TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_secrets_grant ON oauth_secrets(grant_id)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS oauth_changes (
+            id        INTEGER PRIMARY KEY AUTOINCREMENT,
+            grant_id  INTEGER REFERENCES oauth_grants(id) ON DELETE SET NULL,
+            user_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            name      TEXT NOT NULL,
+            what      TEXT NOT NULL,
+            at        INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_changes_grant ON oauth_changes(grant_id, id)")
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('schema_version', '17') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
 

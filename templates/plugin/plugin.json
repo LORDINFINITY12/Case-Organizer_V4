@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "case-organizer",
+  "version": "4.15.0",
+  "description": "How a law office's work is done in Case Organizer: opening cases, filing papers, noting hearings, office reports and keeping calendars the same."
+}

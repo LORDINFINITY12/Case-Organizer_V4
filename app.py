@@ -18,6 +18,7 @@ import sqlite3
 import shutil
 import secrets
 import tempfile
+import zipfile
 from concurrent.futures import TimeoutError as FutureTimeout
 from io import BytesIO
 from html.parser import HTMLParser
@@ -28,6 +29,7 @@ from functools import wraps
 from pathlib import Path
 import json
 from typing import Dict, Any, Iterable, List, Optional, Tuple
+from urllib.parse import urlencode, urlsplit
 
 # ---- Flask / Werkzeug ---------------------------------------------------
 from flask import (
@@ -36,9 +38,11 @@ from flask import (
     render_template, render_template_string, flash, send_file, send_from_directory, g, abort,
     has_request_context, after_this_request,
 )
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 from markupsafe import Markup
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import BadRequest, InternalServerError, RequestEntityTooLarge
+from werkzeug.test import EnvironBuilder, run_wsgi_app
 from werkzeug.utils import secure_filename
 
 # ---- Internal services ---------------------------------------------------
@@ -79,6 +83,7 @@ from services import invoices as inv
 from services import reports
 from services import reminders as rem
 from services.digest import send_daily_digest
+from services import mcp, oauth, pages
 from services.proxy import LocalProxy, SessionCookies, client_ip
 from services.rate_limit import is_rate_limited, record_success
 from services import chat, chat_files
@@ -218,6 +223,10 @@ class CaseOrganizerRequest(Request):
     def max_content_length(self):
         if self.from_stranger:
             return 1024 * 1024
+        if self.endpoint == "assistant_calls":
+            return 40 * 1024 * 1024
+        if self.endpoint == "assistant_file":
+            return mcp.LARGEST_FILE
         return chat_files.LARGEST + 1024 * 1024 if self.path == "/api/chat/upload" else None
 
     max_form_memory_size = None
@@ -464,6 +473,8 @@ def validate_fs_component(name: str) -> Optional[str]:
         return "Name contains characters not allowed in folder names (\\ / : * ? \" < > |)"
     if name != name.rstrip(". "):
         return "Name may not end with a dot or space"
+    if len(name.encode("utf-8", "ignore")) > 240:       # disks stop at 255
+        return "Name is too long"
     if name.split(".", 1)[0].rstrip(" ").upper() in _WINDOWS_RESERVED_NAMES:
         return f"'{name}' is a reserved name on Windows"
     return None
@@ -646,9 +657,10 @@ def _set_security_headers(response):
     if request.path.startswith("/bento"):
         response.headers["Content-Security-Policy"] = _CSP_BENTO
     else:
-        response.headers["Content-Security-Policy"] = _CSP_DEFAULT_TEMPLATE.format(
-            nonce=_csp_nonce()
-        )
+        policy = _CSP_DEFAULT_TEMPLATE.format(nonce=_csp_nonce())
+        if g.get("form_may_lead_to"):       # oauth_authorize, to an assistant it knows
+            policy = policy.replace("form-action 'self'", f"form-action 'self' {g.form_may_lead_to}")
+        response.headers["Content-Security-Policy"] = policy
     return response
 
 
@@ -938,6 +950,11 @@ def _session_expired_response():
 def _enforce_session_timeout():
     if _is_static_request():
         return
+    if _ACTING in request.environ:          # checked by whoever put it there
+        return
+    if request.endpoint in _ASSISTANT_DOORS:
+        request.from_stranger = True        # until its own secret has been checked
+        return
     user_id = session.get('user_id')
     if user_id is None:
         request.from_stranger = True
@@ -953,6 +970,29 @@ def _enforce_session_timeout():
     session.permanent = True
 
 
+# ---- Assistants (services/oauth.py, services/mcp.py) ---------------------
+# Reached without signing in: each checks a secret of its own, or gives none away.
+_ASSISTANT_DOORS = frozenset({
+    "assistant_calls", "assistant_file", "oauth_about_server", "oauth_about_app",
+    "oauth_register", "oauth_token", "oauth_revoke",
+})
+# Set on the request an assistant's tool makes to the app itself.  It cannot
+# come over the network, where every header arrives under a name with HTTP_.
+_ACTING = "caseorg.acting"
+# All that such a request may reach; anything added later is out of reach.
+_ASSISTANT_MAY = frozenset({
+    "api_case_search", "search", "create_case", "api_case_template", "manage_case_upload", "api_note", "api_update_note",
+    "api_case", "api_case_save", "api_case_remove", "api_after_hearing", "api_hearing_order", "api_next_hearings",
+    "api_calendar_month", "api_calendar_event", "api_calendar_case_timeline", "api_calendar_assignable_users",
+    "api_calendar_create_event", "api_calendar_update_event", "api_calendar_delete_event",
+    "api_calendar_mark_filed", "api_calendar_mark_complete",
+    "api_files_list", "api_files_search", "api_files_details", "api_files_text", "api_files_check", "api_files_upload",
+    "api_files_new_folder", "api_files_rename", "api_files_transfer", "api_files_delete", "api_files_bin",
+    "api_files_restore", "api_files_undo", "api_files_combine",
+    "case_law_search", "case_law_upload", "api_report", "api_report_save",
+})
+
+
 # ---- CSRF protection (before_request) ------------------------------------
 _CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})  # read-only verbs skip CSRF check
 
@@ -962,6 +1002,9 @@ def _validate_csrf_token():
     if request.method in _CSRF_SAFE_METHODS:
         return
     if _is_static_request():
+        return
+    # Neither has a cookie that another page could ride on.
+    if _ACTING in request.environ or request.endpoint in _ASSISTANT_DOORS:
         return
 
     token = (
@@ -996,6 +1039,14 @@ def _load_current_user() -> None:
         return
     g.current_user = None
     g.unread_count = 0
+    if request.endpoint in _ASSISTANT_DOORS:
+        return
+    acting = request.environ.get(_ACTING)
+    if acting is not None:
+        user = get_user_by_id(acting)
+        if user and user["is_active"] and request.endpoint in _ASSISTANT_MAY:
+            g.current_user = user
+        return
     user_id = session.get('user_id')
     if user_id is None:
         return
@@ -1051,7 +1102,8 @@ def _require_setup():
             return redirect(url_for("setup"))
         return
 
-    if g.get('current_user') is None and endpoint not in allowed_endpoints:
+    if g.get('current_user') is None and endpoint not in allowed_endpoints and endpoint not in _ASSISTANT_DOORS \
+            and endpoint != "oauth_authorize":      # which asks for the sign-in itself
         wants_json = request.path.startswith("/api/") or request.path in {
             "/manage-case/upload",
             "/case-law/upload",
@@ -1708,10 +1760,13 @@ def login():
         else:
             user = authenticate_user(email_value, password)
             if user:
+                going_on, asked_at = session.get("after_login") or (None, 0)    # only oauth_authorize writes it
                 record_success(conn, "login")
                 record_success(conn, "login-account", key=email_value)
                 login_user_session(user)
                 mark_user_login(user["id"])
+                if going_on and time.time() - asked_at < 900:       # an assistant sent them here to be allowed
+                    return redirect(going_on)
                 flash(f"Welcome back, {user['email']}", "success")
                 return redirect(url_for("home"))
             flash("Invalid email or password.", "error")
@@ -1911,17 +1966,280 @@ def account():
                 invalidate_user_sessions(user['id'], except_token=current_token)
                 mark_user_login(user['id'])
                 flash("Password updated successfully.", "success")
+        elif form_name == "disconnect":
+            conn = get_app_db()
+            if oauth.end(conn, request.form.get("connection", 0, type=int), user["id"]):
+                conn.commit()
+                flash("Disconnected.", "success")
         else:
             flash("Unknown action submitted.", "error")
 
     try:
-        return render_template("account.html")
+        return render_template("account.html", connections=oauth.connections(get_app_db(), user["id"]),
+                               address=_own_address(), when=lambda t: datetime.fromtimestamp(t).strftime("%d %b %Y, %H:%M"))
     except Exception:
         return render_template_string("""
             <!doctype html><title>My Account</title>
             <h1>My Account</h1>
             <p>Email: {{ current_user.email }}</p>
         """)
+
+
+# ════════════════════════════════════════════════════════════════════
+# ASSISTANTS (ChatGPT, Claude)
+# ════════════════════════════════════════════════════════════════════
+#
+# An assistant finds out how to sign in (.well-known), introduces itself,
+# sends the person here to press Allow, and then calls /mcp.  Its tools do
+# their work through this app's own routes, as that person.
+# ════════════════════════════════════════════════════════════════════
+
+
+def _own_address() -> str:
+    """The address an assistant can use, or "" when this one will not do.  The
+    Host header is written by whoever asks, so it has to be one an
+    administrator has used."""
+    here, known = request.host_url.rstrip("/"), settings_manager.get("site_addresses") or []
+    own = request.host.rsplit(":", 1)[0] in {"localhost", "127.0.0.1"}
+    return here if own or (request.is_secure and (here in known or not known)) else ""
+
+
+def _oauth_reply(data: Dict[str, Any], status: int = 200):
+    response = jsonify(data)
+    response.status_code = status
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _oauth_refusal(exc: oauth.OAuthError, status: int = 400):
+    return _oauth_reply({"error": exc.code, "error_description": str(exc)}, status)
+
+
+_NOT_HERE = oauth.OAuthError("invalid_request", "Use the secure (https) address of Case Organizer.")
+
+
+@app.get("/.well-known/oauth-protected-resource")
+@app.get("/.well-known/oauth-protected-resource/mcp")
+def oauth_about_app():
+    base = _own_address()
+    if not base:
+        return _oauth_refusal(_NOT_HERE, 404)
+    return _oauth_reply({"resource": base + "/mcp", "authorization_servers": [base], "scopes_supported": list(oauth.SCOPES),
+                         "bearer_methods_supported": ["header"], "resource_name": "Case Organizer"})
+
+
+@app.get("/.well-known/oauth-authorization-server")
+def oauth_about_server():
+    base = _own_address()
+    if not base:
+        return _oauth_refusal(_NOT_HERE, 404)
+    return _oauth_reply({
+        "issuer": base, "authorization_endpoint": base + "/oauth/authorize", "token_endpoint": base + "/oauth/token",
+        "registration_endpoint": base + "/oauth/register", "revocation_endpoint": base + "/oauth/revoke",
+        "response_types_supported": ["code"], "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none"], "revocation_endpoint_auth_methods_supported": ["none"],
+        "scopes_supported": list(oauth.SCOPES), "client_id_metadata_document_supported": True,
+        "authorization_response_iss_parameter_supported": True})
+
+
+@app.post("/oauth/register")
+def oauth_register():
+    conn = get_app_db()
+    if is_rate_limited(conn, "oauth-register", window_seconds=3600, max_attempts=30):
+        return _oauth_refusal(oauth.OAuthError("temporarily_unavailable", "Try again in an hour."), 429)
+    try:
+        made = oauth.register(conn, request.get_json(silent=True))
+    except oauth.OAuthError as exc:
+        return _oauth_refusal(exc)
+    conn.commit()
+    return _oauth_reply(made, 201)
+
+
+@app.route("/oauth/authorize", methods=["GET", "POST"])
+def oauth_authorize():
+    """Where the person says yes."""
+    asked, conn = request.args, get_app_db()
+    client, back = asked.get("client_id", ""), asked.get("redirect_uri", "")
+    base = _own_address()
+    try:
+        if not base:
+            raise _NOT_HERE
+        name = oauth.known(conn, client, back)
+    except oauth.OAuthError as exc:         # never sent on to an address that is not known
+        return render_template("connect.html", problem=str(exc)), 400
+
+    def answer(**more: str):
+        more = {k: v for k, v in {**more, "state": asked.get("state"), "iss": base}.items() if v}
+        return redirect(f"{back}{'&' if '?' in back else '?'}{urlencode(more)}", code=303)
+
+    if asked.get("response_type") != "code" or asked.get("code_challenge_method") != "S256" \
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", asked.get("code_challenge", "")):
+        return answer(error="invalid_request")
+    if asked.get("resource", base).rstrip("/") not in (base, base + "/mcp"):
+        return answer(error="invalid_target")
+    user = g.current_user
+    if user is None:
+        if request.method == "POST":
+            return redirect(url_for("login"))
+        session["after_login"] = [request.full_path, time.time()]
+        flash(f"Sign in to connect {name}." if name != oauth.OWN else "Sign in to connect the program.", "info")
+        return redirect(url_for("login"))
+    if user["role"] == "intern":
+        return render_template("connect.html", problem="Your account cannot connect an assistant."), 403
+    if request.method == "POST":
+        if request.form.get("answer") != "allow":
+            return answer(error="access_denied")
+        code = oauth.allow(conn, user["id"], client, back, asked["code_challenge"], write=request.form.get("may") == "write")
+        conn.commit()
+        log.info("Assistants: %s allowed for %s", name, user["email"])
+        return answer(code=code)
+    # The answer to the form leads to the assistant, which the page has to permit.
+    at = urlsplit(back)
+    g.form_may_lead_to = f"{at.scheme}://{at.netloc}"
+    return render_template("connect.html", name=name, only_read=asked.get("scope", "").split() == ["read"])
+
+
+@app.post("/oauth/token")
+def oauth_token():
+    conn, given, base = get_app_db(), request.form, _own_address()
+    try:
+        if not base:
+            raise _NOT_HERE
+        if given.get("resource", base).rstrip("/") not in (base, base + "/mcp"):
+            raise oauth.OAuthError("invalid_target", "That is not this Case Organizer.")
+        if given.get("grant_type") == "authorization_code":
+            made = oauth.exchange(conn, given.get("code", ""), given.get("client_id", ""), given.get("redirect_uri", ""), given.get("code_verifier", ""))
+        elif given.get("grant_type") == "refresh_token":
+            made = oauth.refresh(conn, given.get("refresh_token", ""), given.get("client_id", ""))
+        else:
+            raise oauth.OAuthError("unsupported_grant_type", "Use authorization_code or refresh_token.")
+    except oauth.OAuthError as exc:
+        return _oauth_refusal(exc)
+    conn.commit()
+    return _oauth_reply(made)
+
+
+@app.post("/oauth/revoke")
+def oauth_revoke():
+    conn = get_app_db()
+    oauth.revoke(conn, request.form.get("token", ""))
+    conn.commit()
+    return _oauth_reply({})
+
+
+def _acting_app(grant: Dict[str, Any]) -> mcp.App:
+    """This app as services/mcp.py uses it: as the person of *grant*."""
+    base = request.host_url
+    signer = URLSafeTimedSerializer(app.secret_key, salt="assistant-file")
+
+    def ask(method, path, *, query=None, body=None, form=None, file=None):
+        given = {k: str(v) for k, v in (query or form or {}).items() if v not in (None, "")}
+        made = EnvironBuilder(
+            path=path, base_url=base, method=method, query_string=given if query else None, json=body,
+            data={**(given if form else {}), file[0]: (file[1], file[2])} if file else given if form else None,
+            headers={"Accept": "application/json"}, environ_base={"REMOTE_ADDR": request.remote_addr or "", _ACTING: grant["user_id"]})
+        try:
+            with app.app_context():         # a user and a database connection of its own
+                reply = run_wsgi_app(app.wsgi_app, made.get_environ(), buffered=True)
+        finally:
+            made.close()
+        try:
+            found = json.loads(b"".join(reply[0]))
+        except ValueError:
+            found = None
+        status = int(reply[1].split()[0])
+        if status < 400 and isinstance(found, dict) and found.get("ok", True):
+            return found
+        why = isinstance(found, dict) and (found.get("msg") or found.get("error"))
+        if not why:
+            log.error("Assistants: %s %s answered %s", method, path, reply[1])
+            raise mcp.ToolError("Case Organizer could not do that.")
+        # What the page would show with the refusal: the twins of a file, a taken name.
+        more = {k: v for k, v in found.items() if k not in {"ok", "msg", "error"} and v}
+        raise mcp.ToolError(str(why) + (" " + json.dumps(more, ensure_ascii=False)[:2000] if more else ""))
+
+    def link(what, rel):
+        return base + "handoff/" + signer.dumps([grant["id"], what, rel])
+
+    return mcp.App(ask, link)
+
+
+@app.route("/mcp", methods=["GET", "POST", "DELETE"])
+def assistant_calls():
+    conn = get_app_db()
+    kind, _, secret = request.headers.get("Authorization", "").partition(" ")
+    grant = oauth.check(conn, secret.strip()) if kind.lower() == "bearer" else None
+    conn.commit()                           # nothing is held while the tools use the database
+    if grant is None:
+        base = _own_address()
+        reply = _oauth_reply({"error": "invalid_token" if secret else "unauthorized"}, 401)
+        reply.headers["WWW-Authenticate"] = "Bearer " + ('error="invalid_token", ' if secret else "") + (
+            f'resource_metadata="{base}/.well-known/oauth-protected-resource", ' if base else "") + 'scope="read write"'
+        return reply
+    if request.method != "POST":
+        return _oauth_reply({"error": "Use POST."}, 405)
+    request.from_stranger = False
+
+    def note(what: str) -> None:
+        oauth.note(conn, grant, what)
+        conn.commit()
+        log.info("Assistants: %s for user %s: %s", grant["name"], grant["user_id"], what)
+
+    status, found = mcp.answer(request.get_json(silent=True), request.headers, _acting_app(grant),
+                               write="write" in grant["scope"].split(), note=note)
+    return _oauth_reply(found, status) if found is not None else ("", status)
+
+
+@app.route("/handoff/<token>", methods=["GET", "PUT"])
+def assistant_file(token: str):
+    """One file, by a link that an assistant was given for some minutes."""
+    wants = "get" if request.method in {"GET", "HEAD"} else "put"
+    try:
+        number, what, rel = URLSafeTimedSerializer(app.secret_key, salt="assistant-file").loads(
+            token, max_age=600 if wants == "get" else 900)
+    except (BadSignature, ValueError, TypeError):
+        number, what, rel = 0, "", ""
+    grant = oauth.live(get_app_db(), number) if what == wants else None
+    if grant is None or not FS_ROOT:
+        return jsonify({"ok": False, "msg": "This link is no longer good. Ask for a new one."}), 404
+    if wants == "get":
+        try:
+            path, _ = case_files.resolve(FS_ROOT, rel, firm=True)
+        except FilesError as exc:
+            return jsonify({"ok": False, "msg": str(exc)}), exc.status
+        if not path.is_file():
+            return jsonify({"ok": False, "msg": "That file is no longer there."}), 404
+        return send_file(path, as_attachment=True, download_name=path.name, max_age=0)
+    if "write" not in grant["scope"].split():
+        return jsonify({"ok": False, "msg": "This connection may only read."}), 403
+    request.from_stranger = False
+    folder, _, name = rel.rpartition("/")
+    if (request.content_length or 0) > mcp.LARGEST_FILE:
+        raise RequestEntityTooLarge()
+    try:
+        done = _acting_app(grant).ask("POST", "/api/files/upload", file=("file", request.stream, name), form={"rel": folder, "name": name})
+    except mcp.ToolError as exc:
+        return jsonify({"ok": False, "msg": str(exc)}), 409
+    conn = get_app_db()
+    oauth.note(conn, grant, f"Add a file to a folder: {done['rel']}")
+    conn.commit()
+    return jsonify({"ok": True, "file": done["rel"]})
+
+
+@app.get("/account/plugin.zip")
+@require_login
+def account_plugin():
+    """The plugin to add to the assistant: how the office's work is done here."""
+    if g.current_user["role"] == "intern":
+        return redirect(url_for("account"))
+    data = BytesIO()
+    folder = Path(app.root_path, app.template_folder, "plugin")
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            z.write(path, path.relative_to(folder).as_posix())
+    data.seek(0)
+    return send_file(data, mimetype="application/zip", as_attachment=True, download_name="case-organizer-plugin.zip", max_age=0)
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -3170,7 +3488,7 @@ def api_calendar_case_timeline():
 @require_login_api
 def api_calendar_assignable_users():
     users = [
-        {"id": u["id"], "email": u["email"]}
+        {"id": u["id"], "email": u["email"], "name": u["display_name"] or u["email"]}
         for u in list_users()
         if u["is_active"] and u["role"] in ("admin", "user")
     ]
@@ -3270,6 +3588,15 @@ def api_calendar_create_event():
     except ValueError as exc:
         return jsonify({"ok": False, "msg": str(exc)}), 400
     return jsonify({"ok": True, "event": cal.get_event(conn, event_id)})
+
+
+@app.get("/api/calendar/events/<int:event_id>")
+@require_login_api
+def api_calendar_event(event_id: int):
+    event = cal.get_event(get_app_db(), event_id)
+    if event is None:
+        return jsonify({"ok": False, "msg": "Event not found"}), 404
+    return jsonify({"ok": True, "event": event})
 
 
 @app.route("/api/calendar/events/<int:event_id>", methods=["PUT"])
@@ -3963,6 +4290,20 @@ def api_files_open():
     if not path.is_file():
         raise FilesError("That file is no longer there.", 404)
     return _files_send(path, path.name)
+
+
+@app.get("/api/files/text")
+@_files_api
+def api_files_text():
+    """The words of a file, page by page, scans included (services/pages.py)."""
+    path, _ = case_files.resolve(FS_ROOT, request.args.get("rel", ""), firm=True)
+    if not path.is_file():
+        raise FilesError("That file is no longer there.", 404)
+    try:
+        return pages.read(path, request.args.get("from", 1, type=int), request.args.get("count", 10, type=int),
+                          extract_text_for_index)
+    except ValueError as exc:
+        raise FilesError(str(exc))
 
 
 @app.post("/api/files/star")
