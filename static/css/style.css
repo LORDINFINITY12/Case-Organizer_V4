@@ -902,7 +902,7 @@ input, select, textarea {
     margin: 0;
 }
 .settings-card p { margin: 0; }
-.settings-card a.btn-primary { display: inline-block; text-decoration: none; font-size: 13.333px; }
+.settings-card a.btn-secondary { display: inline-block; text-decoration: none; font-size: 13.333px; }
 .connected-app { border-top: 1px solid var(--input-border, #e6e8ef); padding-top: 12px; }
 .connected-app .settings-line { justify-content: space-between; align-items: center; }
 .connected-app summary { cursor: pointer; margin-top: 8px; }

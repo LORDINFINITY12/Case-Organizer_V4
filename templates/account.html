@@ -117,14 +117,14 @@
         {% if current_user.role != 'intern' %}
         <div class="settings-card is-full">
           <h2>Connected Apps</h2>
-          <label>ChatGPT: download the plugin and add it there. It then asks you to sign in here.</label>
-          <div><a class="btn-primary" href="{{ url_for('account_plugin') }}">Download Plugin</a></div>
-          <label for="assistant-address">Claude and others: give them this address</label>
+          <label for="assistant-address">Address for ChatGPT and Claude. In ChatGPT: Plugins, Add custom MCP server, with OAuth.</label>
           <div class="settings-line">
             <input id="assistant-address" type="text" readonly
                    value="{{ address ~ '/mcp' if address else 'Open Case Organizer at its https address to see it' }}">
             {% if address %}<button type="button" class="btn-secondary" id="copy-address">Copy</button>{% endif %}
           </div>
+          <label>Only for the ChatGPT desktop app: the same as a file.</label>
+          <div><a class="btn-secondary" href="{{ url_for('account_plugin') }}">Download Plugin</a></div>
           {% for c in connections %}
           <div class="connected-app">
             <div class="settings-line">

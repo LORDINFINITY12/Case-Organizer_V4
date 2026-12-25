@@ -1,3 +1,17 @@
+case-organizer (4.15) stable; urgency=medium
+
+  * ChatGPT and Claude can be connected. They find and open cases, create and
+    update them, file and read papers, scans too, keep the calendar, note
+    hearings, search case law and make office reports.
+  * Each person signs in here and chooses Read and Change or Only Read. The
+    assistant can do only what that person can, and never reaches users,
+    passwords, settings or chat.
+  * My Account, Connected Apps: the address to give them, what is connected,
+    what it changed, and Disconnect. A new password ends every connection.
+  * A case name that is too long for a folder is refused with a message.
+
+ -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 18:00:42 +0530
+
 case-organizer (4.14) stable; urgency=medium
 
   * Chat takes the place of Mail, for two people or a group. Earlier messages

@@ -207,6 +207,13 @@ A secondary but fully featured module: a calendar and per-case event tracker —
 
 ![A document shown before it is sent](static/img/screenshots/chat-preview.png)
 
+### ChatGPT and Claude
+- Connect an assistant to your own Case Organizer. It can find and open cases, create and update them, file and read papers (scans too), keep the calendar, note hearings, search case law and make office reports.  
+- Each person signs in and chooses **Read and Change** or **Only Read**. The assistant can do only what that person can, and never reaches users, passwords, settings or chat.  
+- *My Account → Connected Apps* has the address to give it, what it changed, and **Disconnect**.  
+- **ChatGPT:** Plugins → Add → *Add custom MCP server*, the address ending in `/mcp`, authentication *OAuth*. **Claude:** add a custom connector with the same address.  
+- Needs a secure (`https://`) address that can be reached from the internet.
+
 ### Search and Retrieval
 - Multi-filter search:
   - Year / Month
