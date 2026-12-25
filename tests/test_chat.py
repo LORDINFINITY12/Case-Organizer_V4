@@ -419,7 +419,9 @@ class TestFiles:
         a, r = two
         post(a, to=ravi.id, files=[up(a).get_json()["file"]["id"]])
         [name] = stored(root)
-        assert len(name) == 32 and (root / ".chat" / name).stat().st_mode & 0o077 == 0
+        assert len(name) == 32
+        if os.name != "nt":                     # Windows has no such permissions
+            assert (root / ".chat" / name).stat().st_mode & 0o077 == 0
         for url in (f"/static-serve?path={root}/.chat/{name}", f"/api/files/thumb?rel=.chat/{name}",
                     f"/api/files/open?rel=.chat/{name}", f"/api/files/list?rel=.chat", "/api/dir-tree?path=.chat"):
             got = a.get(url)
