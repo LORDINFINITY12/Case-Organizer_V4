@@ -376,8 +376,8 @@ input, select, textarea {
 .user-menu-item[aria-current="page"] {
     background: rgba(122, 166, 255, 0.14);
 }
-.user-menu-panel .badge {
-    margin-left: auto;
+.user-menu-panel .badge { margin-left: auto; }
+:is(.user-menu-panel, .user-menu-toggle, .ch-row) .badge {
     background: #ef4444;
     color: #ffffff;
     border-radius: 999px;
@@ -436,30 +436,6 @@ input, select, textarea {
 }
 .topbar .settings-link:hover {
     color: var(--accent);
-}
-.topbar .messages-link {
-    margin-right: 10px;
-    color: var(--muted);
-    display: inline-flex;
-    align-items: center;
-    position: relative;
-}
-.topbar .messages-link:hover {
-    color: var(--accent);
-}
-.topbar .messages-link .badge {
-    position: absolute;
-    top: -6px;
-    right: -6px;
-    background: #ef4444;
-    color: #ffffff;
-    border-radius: 999px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    padding: 2px 6px;
-    min-width: 18px;
-    text-align: center;
 }
 .topbar .invoice-link {
     margin-right: 10px;
@@ -918,6 +894,10 @@ input, select, textarea {
     flex-direction: column;
     gap: 12px;
 }
+.settings-grid.is-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.settings-card.is-full { grid-column: 1 / -1; }
+.settings-line { display: flex; gap: 10px; }
+.settings-line > input { flex: 1; min-width: 0; }
 .settings-card h2 {
     margin: 0;
 }
@@ -1288,6 +1268,7 @@ body,
     background: #1e2531;
     color: var(--muted);
 }
+:root[data-theme="dark"] :is(.user-menu-panel, .user-menu-toggle, .ch-row) .badge { background: #ef4444; color: #fff; }
 :root[data-theme="dark"] .mc-tabs,
 :root[data-theme="dark"] .cls-mode-tabs {
     border-color: #2a3240;
@@ -2037,116 +2018,6 @@ input[type="number"].year-input {
     color: #ef4444;
 }
 
-/* Messages */
-.messages-layout {
-    display: grid;
-    gap: 18px;
-}
-.messages-columns {
-    display: grid;
-    gap: 18px;
-    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-}
-.messages-card {
-    background: var(--card);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-.compose-card form {
-    display: grid;
-    gap: 12px;
-}
-.compose-card label {
-    font-weight: 600;
-}
-.compose-card input,
-.compose-card textarea {
-    padding: 10px 12px;
-    border-radius: 12px;
-    border: 1px solid #e6e8ef;
-    background: #fbfcff;
-}
-.compose-card textarea {
-    resize: vertical;
-    min-height: 140px;
-}
-.compose-card .optional {
-    font-weight: 400;
-    color: var(--muted);
-    font-size: 12px;
-}
-.messages-card-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-}
-.messages-card-head h2 {
-    margin: 0;
-}
-.messages-card-head .count {
-    font-size: 13px;
-    color: var(--muted);
-}
-.message-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 10px;
-}
-.message-row {
-    background: #fafbff;
-    border: 1px solid #eef1f7;
-    border-radius: 12px;
-    padding: 12px;
-    display: grid;
-    gap: 6px;
-}
-.message-row.unread {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(122, 166, 255, 0.08);
-}
-.message-head {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-}
-.message-subject {
-    font-weight: 600;
-}
-.message-date {
-    font-size: 12px;
-    color: var(--muted);
-}
-.message-meta {
-    font-size: 13px;
-    color: var(--muted);
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-}
-.message-preview {
-    font-size: 14px;
-    color: var(--text);
-    opacity: 0.85;
-}
-.message-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.message-actions .btn-secondary {
-    padding: 6px 12px;
-}
-.message-delete-form {
-    margin-left: auto;
-}
 .icon-btn.icon-danger {
     color: #d64545;
     border-color: rgba(214, 69, 69, 0.3);
@@ -2160,62 +2031,10 @@ input[type="number"].year-input {
     border-color: rgba(255, 107, 107, 0.45);
     background: rgba(214, 69, 69, 0.22);
 }
-.message-delete-form button {
-    width: 36px;
-    height: 36px;
-}
-.badge-new {
-    background: var(--accent);
-    color: #ffffff;
-    font-size: 11px;
-    line-height: 1;
-    border-radius: 999px;
-    padding: 2px 8px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
 .empty-state {
     color: var(--muted);
     font-size: 14px;
 }
-.message-detail {
-    background: var(--card);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-    padding: 20px;
-    display: grid;
-    gap: 12px;
-}
-.message-detail-header h1 {
-    margin: 0;
-}
-.message-detail-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    font-size: 14px;
-    color: var(--muted);
-}
-.message-detail-body {
-    background: #fafbff;
-    border: 1px solid #eef1f7;
-    border-radius: 12px;
-    padding: 16px;
-    font-size: 15px;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-}
-.message-detail-actions {
-    display: flex;
-    gap: 10px;
-}
-@media (max-width: 720px) {
-    .messages-columns {
-        grid-template-columns: 1fr;
-    }
-}
-
 /* Advanced Search layout: make all items line up in one row */
 
 .adv-form {
@@ -3007,25 +2826,6 @@ input[type="number"].year-input {
     display: inline-block;
 }
 
-/* --- Dark Mode Fixes for Messages --- */
-[data-theme="dark"] .message-row {
-    background: #0e1116; /* dark background */
-    border: 1px solid #333333;
-}
-
-[data-theme="dark"] .message-detail-body {
-    background: #1e1e1e;
-    border: 1px solid #333333;
-    color: #ffffff; /* readable text */
-}
-
-[data-theme="dark"] .message-preview,
-[data-theme="dark"] .message-meta,
-[data-theme="dark"] .message-date,
-[data-theme="dark"] .message-detail-meta {
-    color: #bbbbbb; /* muted grey for secondary info */
-}
-
 /* ── Citation row (upload + edit forms) ────────────────────────────────────── */
 .citations-row-wrapper {
     display: flex;
@@ -3297,8 +3097,7 @@ input[type="number"].year-input {
 .ll-dropdown-trigger.placeholder { color: var(--muted, #6b7280); }
 /* Sitting among plain inputs, a dropdown takes their fill. */
 .adv-form .ll-dropdown-trigger,
-.settings-card .ll-dropdown-trigger,
-.compose-card .ll-dropdown-trigger {
+.settings-card .ll-dropdown-trigger {
   background: var(--input-bg);
   border-color: var(--input-border, #e6e8ef);
 }

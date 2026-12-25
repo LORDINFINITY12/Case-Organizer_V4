@@ -5881,6 +5881,40 @@ function setupThemeToggle(){
   }
 }
 
+/** How many chat messages are waiting: in the tab's title, by the account name,
+ *  in the account menu and on the phone's bar. */
+function showUnread(count) {
+  const text = count > 99 ? '99+' : String(count);
+  document.title = (count ? `(${text}) ` : '') + document.title.replace(/^\(\d+\+?\) /, '');
+  [['.user-menu-toggle', 'badge', '.fa-chevron-down'], ['.user-menu-item[href$="/chat"]', 'badge'],
+    ['.m-tabbtn[href$="/chat"]', 'm-tab-badge'], ['.m-drawer-item[href$="/chat"]', 'm-drawer-badge']].forEach(([where, cls, before]) => {
+    const host = document.querySelector(where);
+    if (!host) return;
+    let mark = host.querySelector(`.${cls}`);
+    if (!count) { mark?.remove(); return; }
+    if (!mark) {
+      mark = el('span', cls);
+      host.insertBefore(mark, before ? host.querySelector(before) : null);
+    }
+    mark.textContent = text;
+  });
+}
+
+/** Any page tells when a message comes; the chat page itself asks more often. */
+function setupUnread() {
+  if (!document.body?.dataset?.role || document.getElementById('chat-page')) return;
+  showUnread(parseInt(document.querySelector('.user-menu-item[href$="/chat"] .badge')?.textContent, 10) || 0);
+  const ask = async () => {
+    if (document.visibilityState === 'hidden') return;
+    try {
+      const data = await (await fetch('/api/chat/unread')).json();
+      if (data.ok) showUnread(data.unread);
+    } catch (_) { /* asked again soon */ }
+  };
+  setInterval(ask, 30000);
+  document.addEventListener('visibilitychange', ask);
+}
+
 function setupSessionKeepalive(){
   const role = (document.body?.dataset?.role || '').trim();
   if (!role) return;
@@ -5966,7 +6000,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Dropdowns written into the page itself (home search, Settings, New Message)
   // get the same component as the forms built here.
-  document.querySelectorAll('#adv-form, .settings-card, .compose-card')
+  document.querySelectorAll('#adv-form, .settings-card')
     .forEach(convertAllSelectsToLLD);
 
   // Theme (attribute is bootstrapped inline in <head>; this just syncs UI + listeners)
@@ -5976,6 +6010,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Topbar user dropdown menu
   bindUserMenus();
   setupSessionKeepalive();
+  setupUnread();
 
   const tasks = [
     // Year dropdown in Advanced Search
@@ -6184,7 +6219,7 @@ document.addEventListener('submit', (e) => {
   // Who am I? Read it from the account toggle the server rendered (hidden on
   // phones), so the drawer always names the signed-in user.
   const toggle = document.querySelector('.user-menu-toggle');
-  const who = toggle ? toggle.textContent.trim() : '';
+  const who = (toggle?.querySelector('.user-email-display') || toggle)?.textContent.trim() || '';
   const role = document.body.dataset.role || '';
   const initial = who ? who.trim().charAt(0).toUpperCase() : '?';
 
@@ -6280,8 +6315,7 @@ document.addEventListener('submit', (e) => {
   const tabs = [
     { href: brand ? brand.getAttribute('href') : '/', icon: 'fa-house', label: 'Home' },
     find('/calendar') && { href: find('/calendar').href, icon: 'fa-calendar-days', label: 'Calendar' },
-    find('/messages') && { href: find('/messages').href, icon: 'fa-envelope', label: 'Mail',
-                           badge: (find('/messages') || {}).badge },
+    find('/chat') && { href: find('/chat').href, icon: 'fa-comments', label: 'Chat', badge: find('/chat').badge },
   ].filter(Boolean);
 
   tabs.forEach((t) => {

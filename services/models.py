@@ -45,6 +45,7 @@ class User(_RowCompat):
     updated_at: str
     last_login_at: Optional[str] = None
     password_hash: Optional[str] = None
+    display_name: str = ""
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> User:
@@ -57,6 +58,7 @@ class User(_RowCompat):
             updated_at=row["updated_at"],
             last_login_at=row["last_login_at"],
             password_hash=row["password_hash"] if "password_hash" in row.keys() else None,
+            display_name=row["display_name"] if "display_name" in row.keys() else "",
         )
 
 
@@ -82,38 +84,6 @@ class PasswordReset(_RowCompat):
             expires_at=row["expires_at"],
             consumed_at=row["consumed_at"],
             created_at=row["created_at"],
-        )
-
-
-# ---------------------------------------------------------------------------
-# Message
-# ---------------------------------------------------------------------------
-
-@dataclass
-class Message(_RowCompat):
-    id: int
-    sender_id: int
-    recipient_id: int
-    subject: str
-    body: str
-    is_read: bool
-    created_at: str
-    sender_email: Optional[str] = None
-    recipient_email: Optional[str] = None
-
-    @classmethod
-    def from_row(cls, row: sqlite3.Row) -> Message:
-        keys = row.keys()
-        return cls(
-            id=row["id"],
-            sender_id=row["sender_id"],
-            recipient_id=row["recipient_id"],
-            subject=row["subject"],
-            body=row["body"],
-            is_read=bool(row["is_read"]),
-            created_at=row["created_at"],
-            sender_email=row["sender_email"] if "sender_email" in keys else None,
-            recipient_email=row["recipient_email"] if "recipient_email" in keys else None,
         )
 
 

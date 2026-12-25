@@ -25,7 +25,7 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   {% include '_pwa_head.html' %}
 </head>
-<body>
+<body data-role="{{ current_user.role if current_user else '' }}">
   <div class="app-shell">
     <header class="topbar">
       <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
@@ -40,7 +40,7 @@
                 aria-expanded="false"
                 aria-label="Toggle account menu"
                 title="Account menu">
-            <span class="user-email-display">{{ current_user.email }}</span>
+            <span class="user-email-display">{{ current_user.display_name or current_user.email }}</span>
             <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
           </span>
           <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
@@ -66,7 +66,21 @@
       {% include "_flash.html" %}
 
       <h1>My Account</h1>
-      <div class="settings-grid">
+      <div class="settings-grid is-pair">
+        <div class="settings-card is-full">
+          <h2>Update Display Name</h2>
+          <form method="post">
+            {{ csrf_input }}
+            <input type="hidden" name="form_name" value="update_display_name">
+            <label for="display_name">The name shown in the top bar and in the chat</label>
+            <div class="settings-line">
+              <input id="display_name" name="display_name" type="text" maxlength="60" autocomplete="name"
+                     value="{{ current_user.display_name }}" placeholder="{{ current_user.email }}">
+              <button type="submit" class="btn-primary">Save Name</button>
+            </div>
+          </form>
+        </div>
+
         <div class="settings-card">
           <h2>Update Email</h2>
           <form method="post">

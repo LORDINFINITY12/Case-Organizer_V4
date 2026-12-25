@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from services.models import User, PasswordReset, Message, _RowCompat
+from services.models import User, PasswordReset, _RowCompat
 
 
 class TestRowCompat:
@@ -69,17 +69,3 @@ class TestPasswordResetModel:
         assert isinstance(reset, PasswordReset)
         assert reset.user_id == uid
         assert reset["token"] == token
-
-
-class TestMessageModel:
-
-    def test_from_row(self, db):
-        from services.users import create_user
-        from services.messages import create_message, get_message
-        u1 = create_user("sender@test.com", "Pass1234!")
-        u2 = create_user("recipient@test.com", "Pass1234!")
-        mid = create_message(u1, u2, "Subject", "Body")
-        msg = get_message(mid, u1)
-        assert isinstance(msg, Message)
-        assert msg.subject == "Subject"
-        assert msg["body"] == "Body"

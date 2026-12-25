@@ -15,7 +15,7 @@ from services.settings import settings_manager
 
 
 # Global schema version for the application database.
-_SCHEMA_VERSION = 14
+_SCHEMA_VERSION = 15
 _UPGRADING = threading.Lock()           # one at a time: pages and the scheduler open it together
 
 # Reserved internal account used as the sender of automated notifications
@@ -108,6 +108,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if current_version < 14:
         _migrate_to_v14(conn)
         current_version = 14
+
+    if current_version < 15:
+        _migrate_to_v15(conn)
+        current_version = 15
 
     if current_version != _SCHEMA_VERSION:
         # Placeholder for future migrations.
@@ -998,6 +1002,68 @@ def _migrate_to_v14(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {sort}")
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '14') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+
+
+def _migrate_to_v15(conn: sqlite3.Connection) -> None:
+    """Chat in place of Mail, and the name people go by (see services/chat.py)."""
+    from services.chat import bring_in_mail
+
+    if not conn.in_transaction:         # all of it or none
+        conn.execute("BEGIN IMMEDIATE")
+    if "display_name" not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
+        conn.execute("ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+    for statement in (
+        """CREATE TABLE IF NOT EXISTS chats (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind        TEXT NOT NULL CHECK (kind IN ('direct', 'group', 'notices')),
+            name        TEXT NOT NULL DEFAULT '',
+            pair        TEXT UNIQUE,
+            created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""",
+        """CREATE TABLE IF NOT EXISTS chat_members (
+            chat_id     INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+            user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            from_id     INTEGER NOT NULL DEFAULT 0,
+            read_id     INTEGER NOT NULL DEFAULT 0,
+            emailed_id  INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (chat_id, user_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members(user_id)",
+        """CREATE TABLE IF NOT EXISTS chat_messages (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id     INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+            user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            by_name     TEXT NOT NULL DEFAULT '',
+            kind        TEXT NOT NULL DEFAULT 'text',
+            body        TEXT NOT NULL,
+            edited      INTEGER NOT NULL DEFAULT 0,
+            deleted     INTEGER NOT NULL DEFAULT 0,
+            rev         INTEGER NOT NULL,
+            mail_id     INTEGER,
+            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_chat_messages_rev ON chat_messages(chat_id, rev)",
+        "CREATE INDEX IF NOT EXISTS idx_chat_messages_user ON chat_messages(user_id)",
+        """CREATE TABLE IF NOT EXISTS chat_links (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id  INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+            kind        TEXT NOT NULL CHECK (kind IN ('case', 'hearing', 'file')),
+            rel         TEXT NOT NULL,
+            event_id    INTEGER,
+            label       TEXT NOT NULL
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_chat_links_message ON chat_links(message_id)",
+        "CREATE INDEX IF NOT EXISTS idx_chat_links_rel ON chat_links(rel)",
+        "INSERT OR IGNORE INTO app_meta(key, value) VALUES('chat_rev', '0')",
+    ):
+        conn.execute(statement)
+    bring_in_mail(conn)
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('schema_version', '15') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
 

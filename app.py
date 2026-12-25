@@ -62,6 +62,7 @@ from services.users import (
     set_user_active,
     delete_user,
     update_user_email,
+    set_display_name,
     update_user_role,
     create_session,
     validate_session,
@@ -79,15 +80,8 @@ from services import reports
 from services import reminders as rem
 from services.digest import send_daily_digest
 from services.rate_limit import is_rate_limited, record_success
-from services.messages import (
-    create_message,
-    list_inbox,
-    list_sent,
-    mark_message_read,
-    get_message,
-    count_unread,
-    delete_message,
-)
+from services import chat
+from services.chat import ChatError
 
 log = logging.getLogger(__name__)  # module-level logger shared by all routes
 
@@ -981,7 +975,7 @@ def _load_current_user() -> None:
     user = get_user_by_id(user_id)
     if user and user['is_active']:
         g.current_user = user
-        g.unread_count = count_unread(user['id'])
+        g.unread_count = chat.unread(get_app_db(), user['id'])
     else:
         session.clear()
 
@@ -1040,16 +1034,25 @@ def _require_setup():
 
 
 # ---- Intern guard: interns may reach only a small allowlist of features --
-# Interns get the home page, My Account, Mail/Messages and the PDF (bento)
+# Interns get the home page, My Account, Chat and the PDF (bento)
 # tools — nothing else.  This is a default-deny allowlist (rather than a
 # decorator on every restricted route) so any route added later is
 # automatically off-limits to interns unless it is explicitly listed here.
 _INTERN_ALLOWED_ENDPOINTS = {
     "home",
     "account",
-    "messages_home",
-    "message_detail",
-    "delete_message_action",
+    # Interns can chat; services/chat.py keeps links and groups from them.
+    "chat_page",
+    "old_mail",
+    "api_chat_updates",
+    "api_chat_unread",
+    "api_chat_people",
+    "api_chat_search",
+    "api_chat_messages",
+    "api_chat_send",
+    "api_chat_message",
+    "api_chat_read",
+    "api_chat_group",
     "bento_tools",
     "api_session_keepalive",
     "logout",
@@ -1788,7 +1791,7 @@ def reset_password(token: str):
         """)
 
 
-# ---- POST /account — change email or password ----------------------------
+# ---- POST /account — change display name, email or password --------------
 @app.route("/account", methods=["GET", "POST"])
 @require_login
 def account():
@@ -1797,7 +1800,16 @@ def account():
     if request.method == "POST":
         form_name = request.form.get("form_name") or ""
 
-        if form_name == "update_email":
+        if form_name == "update_display_name":
+            try:
+                name = set_display_name(user['id'], request.form.get("display_name") or "")
+            except ValueError as exc:
+                flash(str(exc), "error")
+            else:
+                g.current_user = get_user_by_id(user['id'])
+                flash(f"You are now {name}." if name else "Your email address is shown again.", "success")
+
+        elif form_name == "update_email":
             new_email = normalize_ws(request.form.get("new_email") or "").lower()
             current_password = request.form.get("current_password") or ""
             if not new_email:
@@ -5246,188 +5258,176 @@ def api_note(year, month, case_name):
 
 
 # ════════════════════════════════════════════════════════════════════
-# MESSAGES
+# CHAT
 # ════════════════════════════════════════════════════════════════════
 #
-# Internal messaging between users (inbox, sent, compose, delete).
-# Messages are stored in the app SQLite DB via services.messages.
+# Messages between the people of the office (it was Mail until 4.13).
+# Who may read and write what is decided in services/chat.py; an open
+# page asks /api/chat/updates every few seconds for what has changed.
 # ════════════════════════════════════════════════════════════════════
 
-# ---- GET /messages — inbox + sent list; POST to compose ------------------
-@app.route("/messages", methods=["GET", "POST"])
-@require_login
-def messages_home():
-    user = g.current_user
-    draft = {
-        "recipient_id": "",
-        "subject": "",
-        "body": "",
-    }
-    tab = (request.args.get("tab") or "inbox").lower()
-    if tab not in {"inbox", "sent"}:
-        tab = "inbox"
-
-    if request.method == "POST":
-        form_name = (request.form.get("form_name") or "").strip()
-        if form_name == "send_message":
-            draft["recipient_id"] = (request.form.get("recipient_id") or "").strip()
-            draft["subject"] = (request.form.get("subject") or "").strip()
-            draft["body"] = request.form.get("body") or ""
-
-            try:
-                recipient_id = int(draft["recipient_id"])
-            except (TypeError, ValueError):
-                recipient_id = 0
-
-            subject = normalize_ws(draft["subject"])
-            body = draft["body"].strip()
-
-            if recipient_id <= 0:
-                flash("Select a recipient.", "error")
-            elif recipient_id == user['id']:
-                flash("You cannot send a message to yourself.", "error")
-            elif not body:
-                flash("Message body cannot be empty.", "error")
-            else:
-                recipient = get_user_by_id(recipient_id)
-                if not recipient or not recipient['is_active']:
-                    flash("Recipient not found or inactive.", "error")
-                else:
-                    try:
-                        message_id = create_message(user['id'], recipient_id, subject, body)
-                    except Exception as exc:
-                        log.error("Unable to send message: %s", exc, exc_info=True)
-                        flash("Unable to send message. Please try again.", "error")
-                    else:
-                        try:
-                            message_url = url_for("message_detail", message_id=message_id, _external=True)
-                        except RuntimeError:
-                            message_url = url_for("message_detail", message_id=message_id)
-
-                        email_subject = subject or "You have a new message"
-                        email_subject = f"New message in Case Organizer - {email_subject}" if subject else "New message in Case Organizer"
-                        email_body_parts = [
-                            f"You have received a new message from {user['email']}.",
-                        ]
-                        if subject:
-                            email_body_parts.append(f"Subject: {subject}")
-                        email_body_parts.extend(
-                            [
-                                "",
-                                f"Read it here: {message_url}",
-                                "",
-                                "This is an automated notification from Case Organizer.",
-                            ]
-                        )
-                        email_body = "\n".join(email_body_parts)
-
-                        try:
-                            future = send_email_async(recipient['email'], email_subject, email_body)
-                        except EmailConfigError as exc:
-                            app.logger.warning("Email notification skipped: %s", exc)
-                            flash("Message sent, but notification email could not be delivered (email not configured).", "warning")
-                        except Exception as exc:
-                            app.logger.exception("Failed to queue notification email: %s", exc)
-                            flash("Message sent, but notification email could not be queued.", "warning")
-                        else:
-                            try:
-                                future.result(timeout=1.0)
-                            except FutureTimeout:
-                                app.logger.info("Notification email queued for message %s", message_id)
-                            except Exception as exc:
-                                app.logger.exception("Failed to send notification email: %s", exc)
-                                flash("Message sent, but notification email failed to send.", "warning")
-
-                        flash("Message sent.", "success")
-                        return redirect(url_for("messages_home", tab="sent"))
-        else:
-            flash("Unknown action submitted.", "error")
-
-    inbox_rows = list_inbox(user['id'])
-    sent_rows = list_sent(user['id'])
-    recipients = [u for u in list_users() if u['is_active'] and u['id'] != user['id']]
-    smtp_locked = False
-
-    try:
-        return render_template(
-            "messages.html",
-            tab=tab,
-            inbox=inbox_rows,
-            sent=sent_rows,
-            recipients=recipients,
-            draft=draft,
-            smtp_locked=smtp_locked,
-        )
-    except Exception:
-        return render_template_string(
-            """
-            <!doctype html><title>Messages</title>
-            <h1>Messages</h1>
-            <p>This feature requires HTML templates. Inbox entries: {{ inbox|length }}</p>
-            """,
-            tab=tab,
-            inbox=inbox_rows,
-            sent=sent_rows,
-            recipients=recipients,
-            draft=draft,
-            smtp_locked=smtp_locked,
-        )
+_CHAT_HERE: Dict[int, float] = {}       # user id → when a page they were looking at last asked
+_CHAT_AWAY_SECONDS = 90
 
 
-# ---- GET /messages/<id> — read a single message --------------------------
-@app.route("/messages/<int:message_id>")
-@require_login
-def message_detail(message_id: int):
-    user = g.current_user
-    row = get_message(message_id, user['id'])
-    if not row:
-        flash("Message not found.", "error")
-        return redirect(url_for("messages_home"))
-
-    message = dict(row)
-    if message['recipient_id'] == user['id'] and not message['is_read']:
-        mark_message_read(message_id, user['id'])
-        message['is_read'] = 1
+def _chat_api(view):
+    """Signed-in JSON route; what services/chat.py refuses becomes the reply."""
+    @wraps(view)
+    @require_login_api
+    def wrapped(*args, **kw):
+        conn = get_app_db()
         try:
-            g.unread_count = count_unread(user['id'])
-        except Exception:
-            pass
-
-    try:
-        return render_template("message_detail.html", message=message)
-    except Exception:
-        return render_template_string(
-            """
-            <!doctype html><title>Message</title>
-            <h1>{{ message.subject or 'No subject' }}</h1>
-            <p>From: {{ message.sender_email }} | To: {{ message.recipient_email }}</p>
-            <pre>{{ message.body }}</pre>
-            """,
-            message=message,
-        )
+            return jsonify({"ok": True, **view(conn, *args, **kw)})
+        except (ChatError, FilesError, court.CourtError) as exc:
+            conn.rollback()
+            return jsonify({"ok": False, "msg": str(exc)}), getattr(exc, "status", 400)
+        except OverflowError:                   # an id no database could have given
+            conn.rollback()
+            return jsonify({"ok": False, "msg": "That is no longer there."}), 404
+    return wrapped
 
 
-# ---- POST /messages/<id>/delete — soft-delete a message ------------------
-@app.post("/messages/<int:message_id>/delete")
+def _chat_number(name: str) -> int:
+    return max(request.args.get(name, 0, type=int), 0)
+
+
+def _chat_email(conn, chat_id: int, message_id: int) -> None:
+    """Tell those who are away, once until they have read the chat."""
+    now = time.monotonic()
+    here = [uid for uid, at in _CHAT_HERE.items() if now - at < _CHAT_AWAY_SECONDS]
+    addresses = chat.to_email(conn, chat_id, message_id, here)
+    conn.commit()
+    if not addresses:
+        return
+    by = chat.name_of(conn, g.current_user["id"])
+    body = "\n".join([
+        f"{by} has written to you in Case Organizer.", "",
+        f"Read it here: {url_for('chat_page', chat=chat_id, _external=True)}", "",
+        "This is an automated notification from Case Organizer.",
+    ])
+    for address in addresses:
+        try:
+            send_email_async(address, normalize_ws(f"New message from {by}"), body)
+        except EmailConfigError:                # no email is set up: the chat works without it
+            return
+        except Exception as exc:
+            log.warning("Chat notification could not be queued: %s", exc)
+
+
+@app.get("/chat")
 @require_login
-def delete_message_action(message_id: int):
-    user = g.current_user
-    tab = (request.form.get("current_tab") or "inbox").lower()
-    if tab not in {"inbox", "sent"}:
-        tab = "inbox"
+def chat_page():
+    return render_template("chat.html")
 
-    try:
-        removed = delete_message(message_id, user['id'])
-    except Exception as exc:
-        log.error("Unable to delete message %s: %s", message_id, exc, exc_info=True)
-        flash("Unable to delete message. Please try again.", "error")
+
+@app.get("/messages")
+@app.get("/messages/<int:mail_id>")
+@require_login
+def old_mail(mail_id: int = 0):
+    """Links in emails sent before Mail became Chat."""
+    with suppress(OverflowError):
+        found = chat.of_mail(get_app_db(), g.current_user, mail_id)
+        if found:
+            return redirect(url_for("chat_page", chat=found["chat"], message=found["id"]))
+    return redirect(url_for("chat_page"))
+
+
+@app.get("/api/chat/updates")
+@_chat_api
+def api_chat_updates(conn):
+    """The list of chats and, for an open *chat*, its messages changed after *since*."""
+    me = g.current_user
+    if request.args.get("here") == "1":
+        _CHAT_HERE[me["id"]] = time.monotonic()
+    rev = chat.rev(conn)                        # read first: anything newer comes again next time
+    found = {"rev": rev, "chats": chat.chats(conn, me)}
+    if _chat_number("chat") in {c["id"] for c in found["chats"]}:
+        found["messages"] = chat.with_links(conn, FS_ROOT, chat.changes(conn, me, _chat_number("chat"), _chat_number("since")))
+    return found
+
+
+@app.get("/api/chat/unread")
+@_chat_api
+def api_chat_unread(conn):
+    return {"unread": g.unread_count}
+
+
+@app.get("/api/chat/people")
+@_chat_api
+def api_chat_people(conn):
+    return {"people": [p for p in chat.people(conn) if p["id"] != g.current_user["id"]]}
+
+
+@app.get("/api/chat/search")
+@_chat_api
+def api_chat_search(conn):
+    return {"messages": chat.with_links(conn, FS_ROOT, chat.search(conn, g.current_user, request.args.get("q", "")))}
+
+
+@app.get("/api/chat/<int:chat_id>/messages")
+@_chat_api
+def api_chat_messages(conn, chat_id: int):
+    rev = chat.rev(conn)
+    found = chat.messages(conn, g.current_user, chat_id, before=_chat_number("before"), around=_chat_number("around"))
+    return {"rev": rev, **found, "messages": chat.with_links(conn, FS_ROOT, found["messages"])}
+
+
+@app.post("/api/chat/send")
+@_chat_api
+def api_chat_send(conn):
+    """Write in a "chat", or "to" a person.  "links": [{"kind": "case" | "file", "rel"} | {"kind": "hearing", "event_id"}]"""
+    data, me = _case_body(), g.current_user
+    links = chat.check_links(conn, FS_ROOT, me, data.get("links"))
+    sent = chat.send(conn, me, chat_id=data.get("chat"), to=data.get("to"), body=data.get("body"), links=links)
+    conn.commit()
+    chat.with_links(conn, FS_ROOT, [sent["message"]])
+    _chat_email(conn, sent["chat"], sent["message"]["id"])
+    return sent
+
+
+@app.route("/api/chat/message/<int:message_id>", methods=["PUT", "DELETE"])
+@_chat_api
+def api_chat_message(conn, message_id: int):
+    if request.method == "DELETE":
+        chat.delete(conn, g.current_user, message_id)
+        conn.commit()
+        return {}
+    changed = chat.edit(conn, g.current_user, message_id, _case_body().get("body"))
+    conn.commit()
+    return {"message": chat.with_links(conn, FS_ROOT, [changed])[0]}
+
+
+@app.post("/api/chat/<int:chat_id>/read")
+@_chat_api
+def api_chat_read(conn, chat_id: int):
+    upto = _case_body().get("upto")
+    if type(upto) is not int:
+        raise ChatError("Say which message was read.")
+    chat.mark_read(conn, g.current_user, chat_id, upto)
+    conn.commit()
+    return {}
+
+
+@app.post("/api/chat/groups")
+@_chat_api
+def api_chat_new_group(conn):
+    data = _case_body()
+    chat_id = chat.new_group(conn, g.current_user, data.get("name"), data.get("people"))
+    conn.commit()
+    return {"chat": chat_id}
+
+
+@app.route("/api/chat/groups/<int:chat_id>", methods=["PUT", "DELETE"])
+@_chat_api
+def api_chat_group(conn, chat_id: int):
+    """Change the name and people of a group, or (DELETE) leave it."""
+    if request.method == "DELETE":
+        chat.leave(conn, g.current_user, chat_id)
     else:
-        if removed:
-            flash("Message deleted.", "success")
-        else:
-            flash("Message not found or cannot be deleted.", "error")
-
-    return redirect(url_for("messages_home", tab=tab))
+        data = _case_body()
+        chat.edit_group(conn, g.current_user, chat_id, data.get("name"), data.get("people"))
+    conn.commit()
+    return {}
 
 
 # ════════════════════════════════════════════════════════════════════

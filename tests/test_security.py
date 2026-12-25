@@ -249,7 +249,7 @@ class TestCSPNonceCoverage:
     an un-nonced inline script is dead under the nonce-based CSP."""
 
     PAGES = [
-        "/", "/account", "/messages", "/invoice", "/certificate",
+        "/", "/account", "/chat", "/invoice", "/certificate",
         "/letterhead", "/legal-notice", "/vakalatnama", "/settings",
     ]
 

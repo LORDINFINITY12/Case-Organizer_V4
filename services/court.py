@@ -54,7 +54,8 @@ class CourtError(ValueError):
 def tidy(value: Any, longest: int = _LONGEST) -> str:
     if isinstance(value, (dict, list)):
         raise CourtError("Each box takes plain text.")
-    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    text = str(value or "").encode("utf-8", "ignore").decode("utf-8")       # half an emoji cannot be saved
+    text = re.sub(r"\s+", " ", text).strip()
     if len(text) > longest:
         raise CourtError("That is too long.")
     return text

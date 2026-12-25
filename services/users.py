@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from services import chat
 from services.db import get_app_db, SYSTEM_USER_EMAIL
 from services.security import hash_password, verify_password
+from services.court import tidy
 from services.models import User, PasswordReset
 
 # Reference hash verified for unknown emails so login latency does not
@@ -165,7 +168,7 @@ def consume_password_reset(reset_id: int) -> None:
 def list_users() -> list[User]:
     conn = get_app_db()
     rows = conn.execute(
-        "SELECT id, email, role, is_active, created_at, updated_at, last_login_at "
+        "SELECT id, email, display_name, role, is_active, created_at, updated_at, last_login_at "
         "FROM users WHERE email != ? ORDER BY email COLLATE NOCASE",
         (SYSTEM_USER_EMAIL,),
     ).fetchall()
@@ -185,11 +188,12 @@ def delete_user(user_id: int) -> bool:
     """Permanently delete a user. Returns True if a row was removed.
 
     Relies on the schema's foreign keys (foreign_keys is ON for every
-    connection): the user's sessions, messages, password-reset tokens and
-    event assignments cascade away, while authored invoices, certificates,
+    connection): the user's sessions, password-reset tokens and event
+    assignments cascade away, while authored chat messages, invoices, certificates,
     notices and calendar events keep their rows with the author set to NULL.
     """
     conn = get_app_db()
+    chat.before_user_deleted(conn, user_id)
     cur = conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     conn.commit()
     return cur.rowcount > 0
@@ -217,6 +221,16 @@ def update_user_email(user_id: int, new_email: str) -> None:
         conn.commit()
     except sqlite3.IntegrityError as exc:
         raise EmailInUseError(f"Email {email_norm!r} is already registered") from exc
+
+
+def set_display_name(user_id: int, name: str) -> str:
+    """What the top bar and the chat call someone.  Empty goes back to the email
+    address.  Two people may choose the same one."""
+    name = tidy(re.sub(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]", " ", name or ""), 60)
+    conn = get_app_db()
+    conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (name, user_id))
+    conn.commit()
+    return name
 
 
 def update_user_role(user_id: int, new_role: str) -> None:
@@ -270,7 +284,8 @@ def validate_session(token: str) -> Optional[int]:
         return None
     conn = get_app_db()
     row = conn.execute(
-        "SELECT id, user_id, expires_at FROM user_sessions WHERE session_token_hash = ?",
+        "SELECT id, user_id, expires_at, last_active_at > datetime('now', '-60 seconds') fresh"
+        " FROM user_sessions WHERE session_token_hash = ?",
         (_hash_token(token),),
     ).fetchone()
     if not row:
@@ -291,7 +306,7 @@ def validate_session(token: str) -> Optional[int]:
             "UPDATE user_sessions SET last_active_at = CURRENT_TIMESTAMP, expires_at = ? WHERE id = ?",
             (new_expires, row["id"]),
         )
-    else:
+    elif not row["fresh"]:              # once a minute is enough; an open chat asks every few seconds
         conn.execute(
             "UPDATE user_sessions SET last_active_at = CURRENT_TIMESTAMP WHERE id = ?",
             (row["id"],),

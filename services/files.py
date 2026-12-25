@@ -311,7 +311,7 @@ def now() -> str:
 
 # ---- One action ----------------------------------------------------------
 # Tables that follow a file wherever it goes, the bin included.
-_FOLLOW = ("file_meta", "file_stars", "file_versions", "file_activity")
+_FOLLOW = ("file_meta", "file_stars", "file_versions", "file_activity", "chat_links")
 
 
 def _rekey(conn: sqlite3.Connection, old: str, new: str, tables: Sequence[str] = _FOLLOW) -> None:
@@ -912,7 +912,7 @@ def purge(conn, root: Path, user, tokens: Optional[Sequence[str]]) -> int:
         old = conn.execute("SELECT token FROM file_versions WHERE substr(rel, 1, ?) = ?",
                            (len(inside), inside)).fetchall()
         with conn:
-            for table in _FOLLOW:
+            for table in _FOLLOW[:-1]:          # a chat still says what it had linked
                 conn.execute(f"DELETE FROM {table} WHERE substr(rel, 1, ?) = ?", (len(inside), inside))
             conn.execute("DELETE FROM bin_items WHERE id = ?", (r["id"],))
         for area, token in [(BIN, r["token"]), *((VERSIONS, v["token"]) for v in old)]:

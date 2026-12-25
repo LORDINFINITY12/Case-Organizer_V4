@@ -40,7 +40,7 @@
                 aria-expanded="false"
                 aria-label="Toggle account menu"
                 title="Account menu">
-            <span class="user-email-display">{{ current_user.email }}</span>
+            <span class="user-email-display">{{ current_user.display_name or current_user.email }}</span>
             <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
           </span>
           <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>

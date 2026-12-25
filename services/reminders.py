@@ -26,7 +26,8 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import Any, Dict, List, Optional
 
 from services import calendar_events as cal
-from services.db import SYSTEM_USER_EMAIL, open_app_db_direct
+from services import chat
+from services.db import open_app_db_direct
 from services.email import EmailConfigError, send_email
 
 log = logging.getLogger(__name__)
@@ -217,18 +218,6 @@ def recompute_event_reminders(
 # Delivery
 # ---------------------------------------------------------------------------
 
-def _system_sender_id(conn: sqlite3.Connection) -> Optional[int]:
-    row = conn.execute("SELECT id FROM users WHERE email = ?", (SYSTEM_USER_EMAIL,)).fetchone()
-    if row:
-        return row["id"]
-    conn.execute(
-        "INSERT OR IGNORE INTO users(email, password_hash, role, is_active) "
-        "VALUES(?, 'x', 'admin', 0)", (SYSTEM_USER_EMAIL,),
-    )
-    row = conn.execute("SELECT id FROM users WHERE email = ?", (SYSTEM_USER_EMAIL,)).fetchone()
-    return row["id"] if row else None
-
-
 def assignee_rows(conn: sqlite3.Connection, event_id: int) -> List[Dict[str, Any]]:
     rows = conn.execute(
         "SELECT ea.user_id, u.email FROM event_assignees ea JOIN users u ON u.id = ea.user_id "
@@ -236,16 +225,6 @@ def assignee_rows(conn: sqlite3.Connection, event_id: int) -> List[Dict[str, Any
         (event_id,),
     ).fetchall()
     return [{"user_id": r["user_id"], "email": r["email"]} for r in rows]
-
-
-def _insert_internal_message_direct(
-    conn: sqlite3.Connection, sender_id: Optional[int], recipient_id: int,
-    subject: str, body: str,
-) -> None:
-    conn.execute(
-        "INSERT INTO user_messages(sender_id, recipient_id, subject, body) VALUES(?, ?, ?, ?)",
-        (sender_id, recipient_id, subject, body),
-    )
 
 
 def render_reminder(event: Dict[str, Any], reminder: Dict[str, Any], fired_slot: str):
@@ -270,20 +249,29 @@ def render_reminder(event: Dict[str, Any], reminder: Dict[str, Any], fired_slot:
     return subject, "\n".join(lines)
 
 
+def render_notice(event: Dict[str, Any], subject: str):
+    """The same reminder for the chat: what is not in its first line, and the
+    hearing itself to open."""
+    lines = [subject, *(f"{label}: {event[key]}" for label, key in (("Purpose", "purpose"), ("Notes", "notes")) if event.get(key))]
+    case = [event.get(k) for k in ("case_year", "case_month", "case_name")]
+    links = [{"kind": "hearing", "rel": "/".join(case), "event_id": event["id"], "label": case[2]}] if all(case) else []
+    return "\n".join(lines), links
+
+
 def _deliver(conn: sqlite3.Connection, event: Dict[str, Any], reminder: sqlite3.Row,
              fired_slot: str) -> None:
     recipients = assignee_rows(conn, event["id"])
     if not recipients:
         return
     subject, body = render_reminder(event, reminder, fired_slot)
-    sender_id = _system_sender_id(conn)
+    for u in recipients:                # in their chat always, with or without SMTP
+        try:
+            chat.notify(conn, u["user_id"], *render_notice(event, subject))
+        except Exception as exc:
+            log.warning("Reminder in the chat of user %s failed: %s", u["user_id"], exc)
+    conn.commit()                       # nobody has to wait for the mail server
     email_broken = False
     for u in recipients:
-        # Internal inbox message always (works with no SMTP configured).
-        try:
-            _insert_internal_message_direct(conn, sender_id, u["user_id"], subject, body)
-        except Exception as exc:
-            log.warning("Reminder inbox message to user %s failed: %s", u["user_id"], exc)
         # Email best-effort; stop attempting after a config error (affects all).
         if not email_broken:
             try:

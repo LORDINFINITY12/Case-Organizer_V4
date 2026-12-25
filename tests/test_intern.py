@@ -46,7 +46,7 @@ def test_invalid_role_still_rejected(db):
         create_user("bad@example.com", "BadPass123!", role="superuser")
 
 
-@pytest.mark.parametrize("path", ["/", "/account", "/messages", "/bento/tools.html"])
+@pytest.mark.parametrize("path", ["/", "/account", "/chat", "/bento/tools.html"])
 def test_intern_can_reach_allowed_pages(intern_client, path):
     resp = intern_client.get(path)
     assert resp.status_code == 200, f"{path} -> {resp.status_code}"
