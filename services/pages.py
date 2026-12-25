@@ -13,9 +13,11 @@ import subprocess
 import tempfile
 import threading
 import time
+import zipfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List
+from xml.etree import ElementTree
 
 BUDGET = 25                     # seconds; an assistant gives up after about a minute
 MOST = 40                       # pages at a time
@@ -58,6 +60,23 @@ def _tidy(text: str) -> str:
     return re.sub(r" ?\n(?: ?\n)+", "\n\n", text).strip()
 
 
+def _word(path: Path) -> str:
+    """The text of a Word file, tables included."""
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(path) as z:
+            if z.getinfo("word/document.xml").file_size > 60_000_000:
+                raise ValueError
+            data = z.read("word/document.xml")
+        if b"<!DOCTYPE" in data[:2000]:
+            raise ValueError
+        body = ElementTree.fromstring(data)
+    except (KeyError, ValueError, OSError, zipfile.BadZipFile, ElementTree.ParseError) as exc:
+        raise ValueError("This Word file cannot be opened. It may be damaged.") from exc
+    signs = {w + "tab": "\t", w + "br": "\n", w + "cr": "\n"}
+    return "\n".join("".join(n.text or "" if n.tag == w + "t" else signs.get(n.tag, "") for n in p.iter()) for p in body.iter(w + "p"))
+
+
 def _pdf_pages(path: Path, first: int, last: int) -> List[str]:
     tool = shutil.which("pdftotext")
     if tool:
@@ -85,7 +104,7 @@ def read(path: Path, first: int = 1, count: int = 10, plain: Callable[[Path], st
         text = _tidy(_read_picture(path, BUDGET))
         return {"pages": 1, "text": [{"page": 1, "text": text, "scan": True}], "next": None}
     if kind != "pdf":
-        whole = _tidy(plain(path))
+        whole = _tidy(_word(path) if kind == "docx" else plain(path))
         size = 6000                         # letters to a "page", so that a long one also comes in parts
         parts = [whole[i:i + size] for i in range(0, len(whole), size)] or [""]
         first = max(first, 1)

@@ -525,6 +525,19 @@ class TestFiles:
         assert (root / gpt("join_files", paths=[two, two], into=f"{folder}/Drafts", name="Joined")["file"]).is_file()
         assert gpt("make_folder", inside=folder, name="Research")["folder"] if not (root / folder / "Research").exists() else True
 
+    def test_a_word_file(self, gpt, case, root):
+        import zipfile
+        folder = gpt("make_case_folders", case=case, matter="Anticipatory Bail")["folder"] + "/Drafts"
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        for name, body, says in (("Good", "<w:p><w:r><w:t>Dear</w:t><w:tab/><w:t>Sir</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>In a table</w:t></w:r></w:p></w:tc></w:tr></w:tbl>", "Dear Sir\nIn a table"),
+                                 ("Bad", "<w:p>", None)):
+            with zipfile.ZipFile(root / folder / f"{name}.docx", "w") as z:
+                z.writestr("word/document.xml", f"<w:document {ns}><w:body>{body}</w:body></w:document>")
+            if says:
+                assert gpt("read_file", path=f"{folder}/{name}.docx")["text"][0]["text"] == says
+            else:
+                assert "damaged" in gpt.no("read_file", path=f"{folder}/{name}.docx")
+
     def test_links(self, app, gpt, case, root, test_user):
         folder = gpt("make_case_folders", case=case, matter="Anticipatory Bail")["folder"] + "/Drafts"
         path = gpt("add_file", folder=folder, text="Dear Sir", name="Letter.txt")["file"]
