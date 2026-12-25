@@ -683,3 +683,11 @@ def test_chatgpts_cloud_signs_in_and_stays(app, outside, test_user):
     again = outside.post("/oauth/token", base_url=BASE, data={
         "grant_type": "refresh_token", "refresh_token": given["refresh_token"], "client_id": cid}).get_json()
     assert rpc(outside, again["access_token"], "tools/list").get_json()["result"]["tools"]
+
+
+def test_the_server_shows_its_face(gpt, outside):
+    """ChatGPT takes the icon, the name and the line about it from here, not from the person."""
+    about = rpc(outside, gpt.secret, "initialize", {"protocolVersion": "2025-11-25"}).get_json()["result"]["serverInfo"]
+    assert about["title"] == "Case Organizer" and about["description"] and about["websiteUrl"] == BASE
+    icon = outside.get(about["icons"][0]["src"].removeprefix(BASE), base_url=BASE)          # without signing in
+    assert icon.status_code == 200 and icon.data[:4] == b"\x89PNG"

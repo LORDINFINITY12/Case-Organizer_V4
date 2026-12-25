@@ -2188,7 +2188,7 @@ def assistant_calls():
         log.info("Assistants: %s for user %s: %s", grant["name"], grant["user_id"], what)
 
     status, found = mcp.answer(request.get_json(silent=True), request.headers, _acting_app(grant),
-                               write="write" in grant["scope"].split(), note=note)
+                               write="write" in grant["scope"].split(), base=_own_address() or "", note=note)
     return _oauth_reply(found, status) if found is not None else ("", status)
 
 
@@ -2253,6 +2253,7 @@ def account_plugin():
         for path in sorted(p for p in folder.rglob("*") if p.is_file()):
             if path.name != "plugin.json":
                 z.write(path, path.relative_to(folder).as_posix())
+        z.write(Path(app.static_folder, "img", "icon.png"), "assets/icon.png")
         z.writestr("plugin.json", json.dumps(about, indent=2))
         z.writestr("mcp.json", json.dumps(server, indent=2))
     data.seek(0)
