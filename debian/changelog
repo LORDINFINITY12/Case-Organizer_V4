@@ -1,3 +1,27 @@
+case-organizer (4.14) stable; urgency=medium
+
+  * Chat takes the place of Mail, for two people or a group. Earlier messages
+    are moved into it. Display names are set under My Account.
+  * Replies, photos, files, voice messages, and links to a case, a hearing or a
+    case file. A message can become a to-do in the calendar, and a file from
+    the chat can be saved in the case.
+  * Photos and documents are shown whole before they are sent. Photos can be
+    sent to be viewed once; they are erased from the server after that.
+  * Security audit of the whole app:
+    - Behind a tunnel or proxy on the same machine, wrong passwords are counted
+      for each visitor, not for everyone together, and for each account.
+    - Over https the session cookie is secure and browsers keep to https.
+    - Password reset links only use an address an administrator has used, and
+      are stored in a form that cannot be used if the database is read.
+    - The mail server has to prove its identity before it is given the password.
+    - The setup page cannot appear when the database cannot be read.
+    - Prepared PDFs and pictures are kept from the weak parts of older
+      libraries, and what someone not signed in can send is limited.
+    - Settings, keys and the database are readable by the app only, pages are
+      not kept by anything in between, and the service has fewer rights.
+
+ -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 15:14:34 +0530
+
 case-organizer (4.13) stable; urgency=medium
 
   * Every case has a page of its own: court, case number, diary number, CNR

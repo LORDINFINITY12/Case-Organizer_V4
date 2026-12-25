@@ -14,7 +14,7 @@ It helps law practices structure, archive, and retrieve their case files, genera
 ---
 ## Overview
 
-Version 3 introduced secure email-based authentication, internal messaging, integrated invoicing, and Debian-package deployment for seamless installation on Linux servers.
+Version 3 introduced secure email-based authentication, internal chat, integrated invoicing, and Debian-package deployment for seamless installation on Linux servers.
 
 Version 4 continues that foundation with a fully rebuilt Case Law module, a structured citation system, PDF editing integration, and a consistent custom UI component layer.
 
@@ -111,7 +111,7 @@ A secondary but fully featured module: a calendar and per-case event tracker —
 ### Administration
 - Admins can:
   - Create users with temporary credentials.  
-  - Assign roles between *admin*, *standard user*, and *intern* — interns are restricted to the home page, their account, the PDF tools, internal mail, and view-only calendar access.  
+  - Assign roles between *admin*, *standard user*, and *intern* — interns are restricted to the home page, their account, the PDF tools, the chat, and view-only calendar access.  
   - Edit or delete user accounts.  
   - Update or relocate the root storage path live.  
   - Delete server files directly from the dashboard.  
@@ -194,12 +194,18 @@ A secondary but fully featured module: a calendar and per-case event tracker —
 
 ![Invoice typed onto the page, with payment details and notes](static/img/screenshots/invoice.png)
 
-### Internal Messaging
-- Built-in mailbox for users to send, receive, and read messages.  
-- Asynchronous SMTP notifications prevent UI blocking.  
-- Optional performance logging for slower servers.
+### Chat
+- Takes the place of the mailbox; earlier messages are moved into it.  
+- Chats between two people and in groups, with replies, ticks for sent and read, search, and names chosen under *My Account*.  
+- **Photos, files and voice messages.** Everything is shown whole before it is sent: photos, PDFs page by page, and Word documents.  
+- **View Once** photos open one time for each person and are then erased from the server.  
+- Link a case, a hearing or a case file, turn a message into a **to-do** in the calendar, or save a file from the chat in the case.  
+- Files of a chat are kept apart from the case files, and only the people in that chat can open them.  
+- Voice messages need a secure (`https://`) address, or the computer Case Organizer runs on; browsers do not allow the microphone otherwise.
 
-![Messaging Demo](https://raw.githubusercontent.com/LORDINFINITY12/Case-Organizer_V3/51bdc11f04bb0f170bff08d7eed46b2b6f7cd680/static/img/Messagin-Demo.png)
+![Chat](static/img/screenshots/chat.png)
+
+![A document shown before it is sent](static/img/screenshots/chat-preview.png)
 
 ### Search and Retrieval
 - Multi-filter search:
