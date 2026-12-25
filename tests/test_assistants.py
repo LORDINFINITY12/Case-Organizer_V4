@@ -667,3 +667,19 @@ def test_chatgpt_on_the_computer_signs_in_and_works(app, outside, test_user):
             given = token(outside, code, who, redirect_uri=back).get_json()
             assert given["scope"] == scope
             assert rpc(outside, given["access_token"], "tools/list").get_json()["result"]["tools"]
+
+
+def test_chatgpts_cloud_signs_in_and_stays(app, outside, test_user):
+    """The website and the Dot: asks to stay signed in, and can renew without the person."""
+    assert "offline_access" in outside.get("/.well-known/oauth-authorization-server", base_url=BASE).get_json()["scopes_supported"]
+    cid = register(outside).get_json()["client_id"]
+    with app.test_client() as person:
+        sign_in(person, test_user)
+        page = person.get("/oauth/authorize", base_url=BASE, query_string=ask(cid, scope="read offline_access")).get_data(as_text=True)
+        assert re.search(r'value="read"[^>]*checked', page)
+        code = parse_qs(urlsplit(allow(person, ask(cid, scope="read write offline_access")).location).query)["code"][0]
+    given = token(outside, code, cid).get_json()
+    assert given["scope"] == "read write"
+    again = outside.post("/oauth/token", base_url=BASE, data={
+        "grant_type": "refresh_token", "refresh_token": given["refresh_token"], "client_id": cid}).get_json()
+    assert rpc(outside, again["access_token"], "tools/list").get_json()["result"]["tools"]

@@ -2039,7 +2039,8 @@ def oauth_about_server():
         "response_types_supported": ["code"], "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"], "revocation_endpoint_auth_methods_supported": ["none"],
-        "scopes_supported": list(oauth.SCOPES), "client_id_metadata_document_supported": True,
+        # offline_access: a sign-in lasts without the person there.  It always does; ChatGPT looks for the word.
+        "scopes_supported": [*oauth.SCOPES, "offline_access"], "client_id_metadata_document_supported": True,
         "authorization_response_iss_parameter_supported": True})
 
 
@@ -2097,7 +2098,7 @@ def oauth_authorize():
     # The answer to the form leads to the assistant, which the page has to permit.
     at = urlsplit(back)
     g.form_may_lead_to = f"{at.scheme}://{at.netloc}"
-    return render_template("connect.html", name=name, own=oauth.OWN, only_read=asked.get("scope", "").split() == ["read"])
+    return render_template("connect.html", name=name, own=oauth.OWN, only_read=set(asked.get("scope", "").split()) - {"offline_access"} == {"read"})
 
 
 @app.post("/oauth/token")
