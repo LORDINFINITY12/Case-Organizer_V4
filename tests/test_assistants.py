@@ -655,3 +655,15 @@ class TestWalls:
         monkeypatch.setattr(oauth, "_MOST_CLIENTS", 1)
         register(outside)
         assert register(outside).get_json()["error"] == "temporarily_unavailable"
+
+
+def test_chatgpt_on_the_computer_signs_in_and_works(app, outside, test_user):
+    """The desktop app: known by its document, and its answer comes back to this computer."""
+    who, back = "https://chatgpt.com/oauth/codex/client.json", "http://127.0.0.1:45921/callback"
+    with app.test_client() as person:
+        sign_in(person, test_user)
+        for may, scope in (("write", "read write"), ("read", "read")):
+            code = parse_qs(urlsplit(allow(person, ask(who, back), may).headers["Location"]).query)["code"][0]
+            given = token(outside, code, who, redirect_uri=back).get_json()
+            assert given["scope"] == scope
+            assert rpc(outside, given["access_token"], "tools/list").get_json()["result"]["tools"]
