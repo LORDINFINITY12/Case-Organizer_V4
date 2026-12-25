@@ -90,18 +90,57 @@
     return line;
   }
 
+  // ---- faces and ticks -----------------------------------------------------------
+  const COLOURS = 8;
+  /** A round picture: initials for a person, a sign for a group or the reminders. */
+  function face({ id = 0, name = '', kind = 'direct' }) {
+    const f = make('span', `ch-face is-${Math.abs(id || 0) % COLOURS}`);
+    f.setAttribute('aria-hidden', 'true');
+    if (kind === 'group') f.innerHTML = icon('fa-user-group');
+    else if (kind === 'notices') f.innerHTML = icon('fa-bell');
+    else {
+      const words = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
+      f.textContent = [words[0], words.length > 1 ? words.at(-1) : ''].map((w) => [...(w || '')][0] || '').join('').toUpperCase();
+    }
+    return f;
+  }
+  const faceOf = (c) => face({ id: c.kind === 'direct' ? c.people[0]?.id : c.id, name: c.name, kind: c.kind });
+
+  /** One tick once it is sent, two when everyone has seen it. */
+  function ticks(c, id) {
+    const all = c.people.filter((p) => p.active);
+    const who = all.filter((p) => p.read >= id);
+    const seen = all.length > 0 && who.length === all.length;
+    const t = make('span', `ch-ticks${seen ? ' is-seen' : ''}`);
+    t.innerHTML = icon(seen ? 'fa-check-double' : 'fa-check');
+    const says = seen ? 'Seen' : who.length ? `Seen by ${who.map((p) => p.name).join(', ')}` : 'Sent';
+    t.title = says;
+    t.setAttribute('role', 'img');
+    t.setAttribute('aria-label', says);
+    return t;
+  }
+
   // ---- the list of chats --------------------------------------------------------
   const chatOf = (id) => S.chats.find((c) => c.id === id);
   const search = $id('chat-search');
   let hits = [];
   let listed = '';
 
-  function row({ name, at, under, count, open, isNew, found, onClick }) {
+  function row({ picture, name, at, under, tick, count, open, isNew, found, onClick }) {
     const b = make('button', `ch-row${open ? ' is-open' : ''}${isNew ? ' is-new' : ''}${found ? ' is-found' : ''}`);
     b.type = 'button';
     if (open) b.setAttribute('aria-current', 'true');
-    b.append(make('b', '', name), make('small', '', at || ''), make('small', '', under || ''));
-    if (count) b.append(make('span', 'badge', count > 99 ? '99+' : String(count)));
+    const top = make('span', 'ch-row-line');
+    top.append(make('b', '', name), make('small', '', at || ''));
+    const below = make('span', 'ch-row-line');
+    const words = make('small', 'ch-row-last');
+    if (tick) words.append(tick);
+    words.append(under || '');
+    below.append(words);
+    if (count) below.append(make('span', 'badge', count > 99 ? '99+' : String(count)));
+    const text = make('span', 'ch-row-text');
+    text.append(top, below);
+    b.append(picture, text);
     b.addEventListener('click', onClick);
     return b;
   }
@@ -110,7 +149,7 @@
     if (!c.last) return '';
     const text = c.last.text.replace(/\s+/g, ' ');
     if (c.last.kind === 'note') return `${c.last.mine ? 'You' : c.last.by} ${text}`;
-    return c.last.mine ? `You: ${text}` : c.kind === 'group' ? `${c.last.by}: ${text}` : text;
+    return c.last.mine ? text : c.kind === 'group' ? `${c.last.by}: ${text}` : text;
   }
 
   function drawList() {
@@ -127,15 +166,16 @@
     const list = $id('chat-list');
     const top = list.scrollTop;
     const out = mine.map((c) => row({
+      picture: faceOf(c), tick: c.last?.mine && c.last.kind === 'text' && !c.last.deleted ? ticks(c, c.last.id) : null,
       name: c.name, at: c.last && shortWhen(when(c.last.at)), under: lastWords(c), count: c.unread, open: c.id === S.chat, isNew: c.unread > 0,
       onClick: () => openChat({ chat: c.id }),
     }));
     if (others.length) {
-      out.push(make('h2', '', 'People'), ...others.map((p) => row({ name: p.name, under: p.name === p.email ? '' : p.email, open: p.id === S.to, onClick: () => openChat({ to: p.id }) })));
+      out.push(make('h2', '', 'People'), ...others.map((p) => row({ picture: face(p), name: p.name, under: p.name === p.email ? '' : p.email, open: p.id === S.to, onClick: () => openChat({ to: p.id }) })));
     }
     if (typed && hits.length) {
       out.push(make('h2', '', 'Messages'), ...hits.map((m) => row({
-        name: chatOf(m.chat)?.name || m.by, at: shortWhen(when(m.at)), found: true,
+        picture: chatOf(m.chat) ? faceOf(chatOf(m.chat)) : face({ id: m.by_id, name: m.by }), name: chatOf(m.chat)?.name || m.by, at: shortWhen(when(m.at)), found: true,
         under: `${m.mine ? 'You' : m.by}: ${around(m.body, words) || m.links.map((k) => k.label).join(', ')}`,
         onClick: () => openChat({ chat: m.chat, message: m.id }),
       })));
@@ -184,6 +224,7 @@
   function drawHead() {
     const c = chatOf(S.chat);
     const person = S.people.find((p) => p.id === S.to);
+    $id('chat-face').replaceChildren(...(c ? [faceOf(c)] : person ? [face(person)] : []));
     $id('chat-name').textContent = c?.name || person?.name || '';
     const whoElse = c?.kind === 'group' ? ['You', ...c.people.map((p) => p.name)].join(', ')
       : c?.kind === 'notices' ? 'Reminders from the calendar' : '';
@@ -199,41 +240,34 @@
     $id('chat-closed').textContent = c?.kind === 'notices' ? 'Reminders cannot be answered.' : 'This person no longer has an account.';
   }
 
-  function seenBy(c, last) {
-    if (!c || !last?.mine || last.deleted) return '';
-    const who = c.people.filter((p) => p.active && p.read >= last.id);
-    if (!who.length) return '';
-    if (c.kind === 'direct') return 'Seen';
-    return who.length === c.people.filter((p) => p.active).length ? 'Seen by everyone' : `Seen by ${who.map((p) => p.name).join(', ')}`;
-  }
-
-  function said(m, first) {
+  /** One message.  *first* and *last* of those one person sent together have the
+   *  name, the picture and the corner. */
+  function said(m, first, last) {
     if (m.kind === 'note') return make('p', 'ch-note', `${m.mine ? 'You' : m.by} ${m.body}`);
-    const box = make('div', `ch-said${first ? ' is-first' : ''}${m.id === S.mark ? ' is-found' : ''}`);
-    box.dataset.id = m.id;
+    const c = chatOf(m.chat);
+    const many = c?.kind === 'group' && !m.mine;
+    const line = make('div', `ch-said${m.mine ? ' is-mine' : ''}${first ? ' is-first' : ''}${last ? ' is-last' : ''}${m.id === S.mark ? ' is-found' : ''}`);
+    line.dataset.id = m.id;
+    if (many) line.append(last ? face({ id: m.by_id, name: m.by }) : make('span', 'ch-face is-none'));
+    const box = make('div', 'ch-bubble');
     const at = when(m.at);
-    box.title = `${dayName(at)}, ${clock(at)}`;
-    if (first) {
-      const head = make('p', 'ch-who');
-      head.append(make('b', '', m.mine ? 'You' : m.by), make('small', '', clock(at)));
-      box.append(head);
-    }
-    if (m.deleted) {
-      box.append(make('p', 'ch-text is-gone', 'Message deleted'));
-      return box;
-    }
-    if (m.body) {
-      const text = make('p', 'ch-text');
+    if (many && first) box.append(make('b', `ch-who is-${Math.abs(m.by_id || 0) % COLOURS}`, m.by));
+    box.append(...m.links.map(linkLine));
+    if (m.deleted) box.append(make('span', 'ch-text is-gone', 'Message deleted'));
+    else if (m.body) {
+      const text = make('span', 'ch-text');
       text.append(wordsOf(m.body));
-      if (m.edited) text.append(make('small', '', '(edited)'));
       box.append(text);
     }
-    box.append(...m.links.map(linkLine));
-    const notices = chatOf(m.chat)?.kind === 'notices';
-    if (m.mine || notices) {
+    const under = make('small', 'ch-meta', `${m.edited && !m.deleted ? 'Edited ' : ''}${clock(at)}`);
+    under.title = `${dayName(at)}, ${clock(at)}`;
+    if (m.mine && !m.deleted && c) under.append(ticks(c, m.id));
+    box.append(under);
+    line.append(box);
+    if (!m.deleted && (m.mine || c?.kind === 'notices')) {
       const tools = make('div', 'ch-tools');
       const tool = (label, name, onClick) => {
-        const b = make('button', 'icon-btn');
+        const b = make('button', 'ch-round');
         b.type = 'button';
         b.title = label;
         b.setAttribute('aria-label', label);
@@ -243,17 +277,17 @@
       };
       if (m.mine) tools.append(tool('Edit', 'fa-pen', () => startEdit(m)));
       tools.append(tool('Delete', 'fa-trash', () => remove(m)));
-      box.append(tools);
-      if (TOUCH) box.tabIndex = 0;              // a tap brings out the buttons
+      line.append(tools);
+      if (TOUCH) line.tabIndex = 0;             // a tap brings out the buttons
     }
-    return box;
+    return line;
   }
 
   let drawn = '';
   function drawMessages() {
     const all = [...S.msgs.values()].sort((a, b) => a.id - b.id);
-    const seen = seenBy(chatOf(S.chat), all.at(-1));
-    const now = JSON.stringify([S.chat, S.to, all, S.more, S.fresh, S.mark, seen, new Date().toDateString()]);
+    const reads = chatOf(S.chat)?.people.map((p) => [p.name, p.active, p.read]);
+    const now = JSON.stringify([S.chat, S.to, all, S.more, S.fresh, S.mark, reads, new Date().toDateString()]);
     if (now === drawn) return;
     drawn = now;
     const out = [];
@@ -263,17 +297,13 @@
       b.addEventListener('click', () => earlier(b));
       out.push(b);
     }
-    let before = null;
-    for (const m of all) {
-      const at = when(m.at);
-      const newDay = !before || midnight(when(before.at)) !== midnight(at);
-      if (newDay) out.push(make('p', 'ch-day', dayName(at)));
-      if (m.id === S.fresh) out.push(make('p', 'ch-day is-new', 'New'));
-      const first = newDay || m.id === S.fresh || before.kind !== m.kind || before.by_id !== m.by_id || at - when(before.at) > 300000;
-      out.push(said(m, first));
-      before = m;
-    }
-    if (seen) out.push(make('p', 'ch-seen', seen));
+    const newDay = (m, o) => !o || midnight(when(o.at)) !== midnight(when(m.at));
+    const apart = (m, o) => newDay(m, o) || m.id === S.fresh || o.kind !== m.kind || o.by_id !== m.by_id || when(m.at) - when(o.at) > 300000;
+    all.forEach((m, i) => {
+      if (newDay(m, all[i - 1])) out.push(make('p', 'ch-day', dayName(when(m.at))));
+      if (m.id === S.fresh) out.push(make('p', 'ch-day is-new', 'New Messages'));
+      out.push(said(m, apart(m, all[i - 1]), !all[i + 1] || apart(all[i + 1], m)));
+    });
     log.replaceChildren(...out);
   }
 
@@ -477,13 +507,19 @@
     sendNow();
   });
 
+  function sendButton(label, name) {
+    const b = $id('chat-send');
+    b.innerHTML = icon(name);
+    b.title = label;
+    b.setAttribute('aria-label', label);
+  }
   function startEdit(m) {
     stopEdit();
     keepDraft();
     S.editing = m;
     setDraft({ text: m.body });
     $id('chat-editing').hidden = false;
-    $id('chat-send').textContent = 'Save';
+    sendButton('Save', 'fa-check');
     if ($id('chat-link')) $id('chat-link').hidden = true;
     box.focus();
     box.setSelectionRange(m.body.length, m.body.length);
@@ -492,7 +528,7 @@
     if (!S.editing) return;
     S.editing = null;
     $id('chat-editing').hidden = true;
-    $id('chat-send').textContent = 'Send';
+    sendButton('Send', 'fa-paper-plane');
     if ($id('chat-link')) $id('chat-link').hidden = false;
     wrong('');
     setDraft(drafts.get(key()));

@@ -66,9 +66,9 @@
       <section class="ch-side" aria-label="Chats">
         <div class="ch-side-head">
           <h1>Chat</h1>
-          <button type="button" class="btn-ghost ct-small" id="chat-new">New Chat</button>
+          <button type="button" class="ch-round" id="chat-new" title="New Chat" aria-label="New Chat"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
           {% if current_user.role != 'intern' %}
-          <button type="button" class="btn-ghost ct-small" id="chat-new-group">New Group</button>
+          <button type="button" class="ch-round" id="chat-new-group" title="New Group" aria-label="New Group"><i class="fa-solid fa-user-group" aria-hidden="true"></i></button>
           {% endif %}
         </div>
         <input type="search" id="chat-search" class="ch-box" placeholder="Search people and messages" aria-label="Search people and messages" autocomplete="off">
@@ -76,10 +76,11 @@
       </section>
 
       <section class="ch-main" aria-label="Messages">
-        <p class="ch-none" id="chat-none">Choose a chat, or start a new one.</p>
+        <div class="ch-none" id="chat-none"><i class="fa-regular fa-comments" aria-hidden="true"></i><p>Choose a chat, or start a new one.</p></div>
         <div class="ch-open" id="chat-open" hidden>
           <header class="ch-head">
-            <button type="button" class="icon-btn ch-back" id="chat-back" aria-label="Back to all chats"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+            <button type="button" class="ch-round ch-back" id="chat-back" aria-label="Back to all chats"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+            <span id="chat-face"></span>
             <div class="ch-head-text"><h2 id="chat-name"></h2><p id="chat-people"></p></div>
             <button type="button" class="btn-ghost ct-small" id="chat-group" hidden></button>
           </header>
@@ -89,10 +90,10 @@
             <div class="ch-chosen" id="chat-chosen"></div>
             <div class="ch-write-row">
               {% if current_user.role != 'intern' %}
-              <button type="button" class="btn-ghost" id="chat-link" title="Link a case, a hearing or a file"><i class="fa-solid fa-link" aria-hidden="true"></i><span>Link</span></button>
+              <button type="button" class="ch-round" id="chat-link" title="Link a case, a hearing or a file" aria-label="Link a case, a hearing or a file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>
               {% endif %}
               <textarea id="chat-text" class="ch-box" rows="1" maxlength="10000" placeholder="Write a message" aria-label="Write a message"></textarea>
-              <button type="submit" class="btn-primary" id="chat-send">Send</button>
+              <button type="submit" class="ch-round ch-send" id="chat-send" title="Send" aria-label="Send"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
             </div>
             <p class="ct-wrong" id="chat-wrong" role="alert" hidden></p>
           </form>
