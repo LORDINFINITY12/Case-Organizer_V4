@@ -628,6 +628,80 @@ class TestTheRest:
                 assert word in mcp.TOOLS or any(word in t.boxes for t in mcp.TOOLS.values()) or word in mcp.REPORT_BOXES, (n, word)
 
 
+def refused_by_chatgpt(data):
+    """What OpenAI's upload check would say, rule by rule, from
+    developers.openai.com/plugins/deploy/submission-errors (December 2026)."""
+    import zipfile
+    from PIL import Image
+    z, wrong = zipfile.ZipFile(io.BytesIO(data)), []
+
+    def rule(name, holds):
+        if not holds:
+            wrong.append(name)
+
+    def text(box, name, longest, where="", needed=True):
+        value = box.get(name)
+        rule(f"{where}{name}", value is None and not needed or isinstance(value, str) and value.strip()
+             and len(value) <= longest and not re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value))
+
+    names = z.namelist()
+    rule("archive size", len(data) < 100e6 and len(names) < 5000 and z.testzip() is None)
+    rule("archive paths", len({n.casefold() for n in names}) == len(names) and not any(
+        n != n.strip() or "\\" in n or n.startswith("/") or "//" in n or ".." in n.split("/") or n.count("/") > 19 for n in names))
+    rule("one manifest", {n for n in names if n.endswith("plugin.json")} == {".codex-plugin/plugin.json"})
+    about = json.loads(z.read(".codex-plugin/plugin.json"))
+    rule("name", re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", about["name"]) and len(about["name"]) <= 64)
+    rule("version", re.fullmatch(r"\d+\.\d+\.\d+", about["version"]))
+    text(about, "description", 1024)
+    text(about.get("author", {}), "name", 120, "author.")
+    face = about.get("interface", {})
+    for name, longest in (("displayName", 30), ("shortDescription", 30), ("longDescription", 4000), ("developerName", 80)):
+        text(face, name, longest, "interface.")
+    rule("category", face.get("category") in {
+        "Productivity", "Creativity", "Developer Tools", "Business & Operations", "Data & Analytics", "Communication",
+        "Education & Research", "Security", "Finance", "Healthcare", "Travel", "Entertainment", "Other"})
+    able, asks = face.get("capabilities"), face.get("defaultPrompt", [])
+    rule("capabilities", isinstance(able, list) and len(able) <= 20 and all(isinstance(c, str) and 0 < len(c.strip()) <= 120 for c in able))
+    rule("defaultPrompt", len(asks) <= 3 and len(set(asks)) == len(asks) and all(0 < len(a.strip()) <= 128 and "\n" not in a for a in asks))
+    for name in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
+        rule(name, name not in face or re.fullmatch(r"https://[^\s@]{1,1000}", face[name]))
+    for name in ("logo", "composerIcon"):
+        path = face.get(name, "")
+        rule(name, path.startswith("./") and path[2:] in names)
+        if path[2:] in names:
+            picture = Image.open(io.BytesIO(z.read(path[2:])))
+            rule(name + " picture", picture.format == "PNG" and path.endswith(".png") and picture.width == picture.height
+                 and 48 <= picture.width <= 4096 and len(z.read(path[2:])) <= 5 * 2**20)
+    rule("skills", about.get("skills") == "./skills/")
+    folders = {n.split("/")[1] for n in names if n.startswith("skills/")}
+    said = []
+    for folder in folders:
+        rule(f"skill {folder}", f"skills/{folder}/SKILL.md" in names and not folder.startswith("."))
+        head, body = re.fullmatch(r"---\n(.*?)\n---\n(.*)", z.read(f"skills/{folder}/SKILL.md").decode(), re.S).groups()
+        box = dict(line.split(": ", 1) for line in head.split("\n"))
+        said.append(box["name"])
+        rule(f"skill {folder} head", set(box) == {"name", "description"} and 0 < len(box["description"]) <= 1024 and body.strip()
+             and not any(": " in v or " #" in v or v[0] in "[]{}>|*&!%#`@,?'\"-" for v in box.values()))       # plain YAML
+        rule(f"skill {folder} name", len(about["name"] + ":" + box["name"]) <= 64)
+    rule("skill names", said and len(set(said)) == len(said))
+    rule("mcpServers", about.get("mcpServers") == "./.mcp.json" and ".mcp.json" in names)
+    servers = json.loads(z.read(".mcp.json"))["mcpServers"]
+    rule("one server", len(servers) == 1 and all(n.strip() for n in servers))
+    for server in servers.values():
+        auth = server["extensions"]["com.openai"]["auth"]
+        rule("sign-in", auth["type"] == "oauth" and auth["client"] == {"mode": "dcr"})
+        rule("sign-in addresses", all(re.fullmatch(r"https://[^\s@#]+", u) for u in (
+            server["url"], *(auth[k] for k in ("authorizationUrl", "tokenUrl", "registrationUrl", "resource", "authorizationServerBase")))))
+    return wrong
+
+
+def test_chatgpt_takes_the_plugin(app, test_user, root):
+    person = app.test_client()
+    sign_in(person, test_user)
+    data = person.get("/account/plugin.zip", base_url=BASE).data
+    assert refused_by_chatgpt(data) == []
+
+
 # ---- Walls -----------------------------------------------------------------
 
 class TestWalls:

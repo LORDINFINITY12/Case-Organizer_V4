@@ -2,12 +2,16 @@
   "name": "case-organizer",
   "version": "4.15.0",
   "description": "Work in your office's Case Organizer: cases, files, calendar, case law and office reports.",
+  "author": {
+    "name": "Case Organizer"
+  },
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Case Organizer",
     "shortDescription": "Your cases, files and hearings",
     "longDescription": "Find and open cases, file papers, read orders, note hearings and next dates, keep calendars the same and make office reports, in your own Case Organizer. You sign in there and choose what it may do.",
+    "developerName": "Case Organizer",
     "composerIcon": "./assets/icon.png",
     "logo": "./assets/icon.png",
     "category": "Productivity",
