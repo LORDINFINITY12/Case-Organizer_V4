@@ -607,7 +607,7 @@ class TestTheRest:
         person = app.test_client()
         sign_in(person, test_user)
         z = zipfile.ZipFile(io.BytesIO(person.get("/account/plugin.zip", base_url=BASE).data))
-        assert json.loads(z.read("plugin.json"))["name"] == "case-organizer"
+        assert json.loads(z.read("plugin.json"))["name"] == "case-organizer-localhost"
         about = json.loads(z.read("plugin.json"))["extensions"]["com.openai"]["interface"]
         assert about["composerIcon"].removeprefix("./") in z.namelist()
         server = json.loads(z.read("mcp.json"))["mcpServers"]["case-organizer"]
