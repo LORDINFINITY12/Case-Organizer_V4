@@ -70,7 +70,7 @@ from services.users import (
     invalidate_user_sessions,
     cleanup_expired_sessions,
 )
-from services.email import send_email_async, EmailConfigError, clear_email_cache
+from services.email import send_email_async, EmailConfigError, clear_email_cache, email_ready
 from services import calendar_events as cal
 from services import court
 from services import files as case_files
@@ -79,6 +79,7 @@ from services import invoices as inv
 from services import reports
 from services import reminders as rem
 from services.digest import send_daily_digest
+from services.proxy import LocalProxy, SessionCookies, client_ip
 from services.rate_limit import is_rate_limited, record_success
 from services import chat, chat_files
 from services.chat import ChatError
@@ -210,8 +211,13 @@ class CaseOrganizerRequest(Request):
     # Keep request-body size unlimited at Flask/Werkzeug layer.
     # If uploads fail due to size, it is typically proxy/storage bound.  A file
     # sent in the chat is the exception, refused before it is read.
+    # So is anything from someone who has not signed in (_enforce_session_timeout).
+    from_stranger = False
+
     @property
     def max_content_length(self):
+        if self.from_stranger:
+            return 1024 * 1024
         return chat_files.LARGEST + 1024 * 1024 if self.path == "/api/chat/upload" else None
 
     max_form_memory_size = None
@@ -241,6 +247,8 @@ PDF_THUMB_MAX_DIM_PX = int(
 # ---- Flask app creation --------------------------------------------------
 app = Flask(__name__)
 app.request_class = CaseOrganizerRequest  # removes Werkzeug body-size limits
+app.wsgi_app = LocalProxy(app.wsgi_app)
+app.session_interface = SessionCookies()
 app.secret_key = SECRET_KEY
 app.permanent_session_lifetime = SESSION_TIMEOUT
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = STATIC_MAX_AGE
@@ -554,7 +562,9 @@ _CSP_DEFAULT_TEMPLATE = (
     "frame-src 'self'; "
     "worker-src 'self' blob:; "
     "object-src 'self'; "
-    "base-uri 'self'"
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self'"
 )
 
 # The Bento WASM engines (PyMuPDF, Ghostscript, CoherentPDF) are opt-in via
@@ -586,7 +596,9 @@ _CSP_BENTO = (
     "frame-src 'self' blob:; "
     "worker-src 'self' blob:; "
     "object-src 'self'; "
-    "base-uri 'self'"
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self'"
 )
 
 
@@ -623,6 +635,13 @@ def _set_security_headers(response):
     # plain-HTTP LAN deployment.
     if request.is_secure:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Permissions-Policy"] = "camera=(), geolocation=(), payment=(), usb=(), microphone=(self)"
+    # Pages, answers and papers are this person's: nothing in between keeps
+    # them, and the browser asks before it shows its own copy.  (send_file
+    # would call them public for a day, which is meant for the app's own files.)
+    kept = response.cache_control
+    if not _is_static_request() and not request.path.startswith("/bento") and (kept.public or not kept):
+        kept.public, kept.max_age, kept.private, kept.no_cache = None, None, True, True
     if request.path.startswith("/bento"):
         response.headers["Content-Security-Policy"] = _CSP_BENTO
     else:
@@ -875,7 +894,7 @@ def login_user_session(user) -> None:
     token = create_session(
         user_id=user['id'],
         user_agent=request.headers.get('User-Agent', ''),
-        ip_address=request.remote_addr or '',
+        ip_address=client_ip(),
     )
     session['session_token'] = token
     session['user_id'] = user['id']
@@ -920,6 +939,7 @@ def _enforce_session_timeout():
         return
     user_id = session.get('user_id')
     if user_id is None:
+        request.from_stranger = True
         return
     token = session.get('session_token')
     if not token:
@@ -981,6 +1001,8 @@ def _load_current_user() -> None:
     user = get_user_by_id(user_id)
     if user and user['is_active']:
         g.current_user = user
+        if user['role'] == 'admin':
+            _remember_address()
         g.unread_count = chat.unread(get_app_db(), user['id'])
     else:
         session.clear()
@@ -1140,11 +1162,13 @@ _SETUP_CACHE_TTL = 300.0  # re-check the DB every 5 minutes until setup is done
 
 
 def _setup_complete_live() -> bool:
-    """Authoritative check: FS_ROOT configured and at least one user exists."""
-    try:
-        return bool(config.FS_ROOT) and count_users() > 0
-    except Exception:
-        return False
+    """Authoritative check: FS_ROOT configured and at least one user exists.
+
+    A database that cannot be read is an error, never "not set up yet": that
+    would offer the setup page, and with it an administrator's account, to
+    whoever asks at that moment.
+    """
+    return bool(config.FS_ROOT) and count_users() > 0
 
 
 def _update_setup_cache(done: bool) -> bool:
@@ -1498,6 +1522,8 @@ def setup():
         admin_id = None
         if not errors:
             try:
+                if count_users():           # someone was quicker
+                    return redirect(url_for("login"))
                 config.save_fs_root(str(fs_root_path))
                 FS_ROOT = fs_root_path
 
@@ -1636,6 +1662,32 @@ def setup():
 # template file is missing (e.g. first deploy before static files).
 # ════════════════════════════════════════════════════════════════════
 
+def _guessed_at(conn, email: str) -> bool:
+    """Too many tries at one account, from however many addresses.  Where its
+    owner is signed in or was lately does not count, so that a stranger cannot
+    lock them out."""
+    user = get_user_by_email(email)
+    if user and conn.execute("SELECT 1 FROM user_sessions WHERE user_id = ? AND ip_address = ?", (user["id"], client_ip())).fetchone():
+        return False
+    return is_rate_limited(conn, "login-account", window_seconds=3600, max_attempts=20, key=email[:200])
+
+
+def _site_link(endpoint: str, **values: Any) -> str:
+    """A full link for an email.  The address a request came to is written by
+    whoever sent it, so only one an administrator has used is trusted."""
+    known = settings_manager.get("site_addresses") or []
+    here = request.host_url.rstrip("/")
+    base = here if here in known or not known else known[-1]
+    return base + url_for(endpoint, **values)
+
+
+def _remember_address() -> None:
+    known = settings_manager.get("site_addresses") or []
+    here = request.host_url.rstrip("/")
+    if here not in known:
+        settings_manager.set("site_addresses", [*known, here][-8:])
+
+
 # ---- POST /login — email + password authentication ----------------------
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -1650,12 +1702,13 @@ def login():
         password = request.form.get("password") or ""
 
         conn = get_app_db()
-        if is_rate_limited(conn, "login", window_seconds=300, max_attempts=5):
+        if is_rate_limited(conn, "login", window_seconds=300, max_attempts=5) or _guessed_at(conn, email_value):
             flash("Too many login attempts. Please wait a few minutes and try again.", "error")
         else:
             user = authenticate_user(email_value, password)
             if user:
                 record_success(conn, "login")
+                record_success(conn, "login-account", key=email_value)
                 login_user_session(user)
                 mark_user_login(user["id"])
                 flash(f"Welcome back, {user['email']}", "success")
@@ -1685,7 +1738,9 @@ def login():
 def logout():
     logout_user_session()
     flash("Logged out.", "info")
-    return redirect(url_for("login"))
+    response = redirect(url_for("login"))
+    response.headers["Clear-Site-Data"] = '"cache"'       # nothing to go Back to on a shared computer
+    return response
 
 
 # ---- POST /forgot-password — send reset link via email -------------------
@@ -1700,34 +1755,27 @@ def forgot_password():
             flash("Too many reset requests. Please wait before trying again.", "error")
             return redirect(url_for("forgot_password"))
 
+        # The answer, and how long it takes, must not tell who has an account.
+        try:
+            email_ready()
+        except EmailConfigError:
+            flash("Email is not configured. Contact an administrator to reset your password.", "error")
+            return redirect(url_for("forgot_password"))
         email = normalize_ws(request.form.get("email") or "").lower()
         user = get_user_by_email(email)
-        if user:
+        if user and user["is_active"]:
             token = create_password_reset_token(user["id"])
-            reset_link = url_for("reset_password", token=token, _external=True)
+            reset_link = _site_link("reset_password", token=token)
             body = (
                 "Hello,\n\n"
                 "A password reset was requested for your Case Organizer account.\n"
                 f"Use the following link to set a new password: {reset_link}\n\n"
                 "If you did not request this change, you can ignore this email."
             )
-            try:
-                future = send_email_async(user["email"], "Case Organizer password reset", body)
-            except EmailConfigError:
-                flash("Email is not configured. Contact an administrator to reset your password.", "error")
-                return redirect(url_for("forgot_password"))
-            except Exception:
-                flash("Unable to send the reset email. Try again later or contact an administrator.", "error")
-                return redirect(url_for("forgot_password"))
-            else:
-                try:
-                    future.result(timeout=1.0)
-                except FutureTimeout:
-                    app.logger.info("Password reset email queued for %s", user["email"])
-                except Exception as exc:
-                    app.logger.error("Password reset email failed quickly: %s", exc, exc_info=True)
-                    flash("Unable to send the reset email. Try again later or contact an administrator.", "error")
-                    return redirect(url_for("forgot_password"))
+            try:                        # a failure is written to the log
+                send_email_async(user["email"], "Case Organizer password reset", body)
+            except Exception as exc:
+                log.error("Password reset email could not be queued: %s", exc, exc_info=True)
 
         flash("If that email is registered, reset instructions have been sent.", "info")
         return redirect(url_for("login"))
@@ -1810,7 +1858,11 @@ def account():
     if request.method == "POST":
         form_name = request.form.get("form_name") or ""
 
-        if form_name == "update_display_name":
+        if form_name in {"update_email", "update_password"} and is_rate_limited(
+                get_app_db(), "account-password", window_seconds=300, max_attempts=10, key=str(user['id'])):
+            flash("Too many attempts. Please wait a few minutes and try again.", "error")
+
+        elif form_name == "update_display_name":
             try:
                 name = set_display_name(user['id'], request.form.get("display_name") or "")
             except ValueError as exc:
@@ -1831,6 +1883,7 @@ def account():
                     update_user_email(user['id'], new_email)
                     refreshed = get_user_by_id(user['id'])
                     if refreshed:
+                        invalidate_user_sessions(user['id'])
                         login_user_session(refreshed)
                         g.current_user = refreshed
                     flash("Email updated.", "success")
@@ -1949,6 +2002,25 @@ def build_case_name_from_parties(petitioner: str, respondent: str) -> str:
 
 
 # ---- Text extraction for full-text search indexing -----------------------
+def _guard_pdfminer() -> None:
+    """Older pdfminer opens the character map a PDF names from any folder, as
+    Python objects: a prepared file there would run as this app
+    (CVE-2025-64512).  Only its own maps are let through."""
+    from pdfminer.cmapdb import CMapDB
+
+    if getattr(CMapDB, "_caseorg_guarded", False):
+        return
+    load = CMapDB._load_data.__func__
+
+    def only_its_own(cls, name):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(name)):
+            raise CMapDB.CMapNotFound(name)
+        return load(cls, name)
+
+    CMapDB._load_data = classmethod(only_its_own)
+    CMapDB._caseorg_guarded = True
+
+
 def extract_text_for_index(file_path: Path) -> str:
     """Extract plain text from PDF, DOCX, or TXT for the search index."""
     suffix = file_path.suffix.lower()
@@ -1956,6 +2028,7 @@ def extract_text_for_index(file_path: Path) -> str:
         if suffix == ".pdf":
             from pdfminer.high_level import extract_text  # type: ignore
 
+            _guard_pdfminer()
             return extract_text(str(file_path))
         if suffix == ".txt":
             return file_path.read_text(encoding="utf-8", errors="ignore")
@@ -2203,7 +2276,15 @@ def _chunk_path(upload_id: str) -> Path:
     if not _CHUNK_ID_RE.match(upload_id or ""):
         raise ValueError("Invalid upload id")
     CHUNK_DIR.mkdir(parents=True, exist_ok=True)
-    return _safe_path(CHUNK_DIR / f"{upload_id}.part", CHUNK_DIR)
+    return _safe_path(CHUNK_DIR / f"{g.current_user['id']}-{upload_id}.part", CHUNK_DIR)
+
+
+def _sweep_chunks() -> None:
+    """Uploads given up more than a day ago."""
+    for left in CHUNK_DIR.glob("*.part"):
+        with suppress(OSError):
+            if left.stat().st_mtime < time.time() - 86400:
+                left.unlink()
 
 
 @app.post("/api/upload/chunk")
@@ -2228,6 +2309,8 @@ def api_upload_chunk():
     # index 0 starts a fresh spool file so a retried upload cannot append to a
     # half-written one from a previous attempt.
     mode = "wb" if index == 0 else "ab"
+    if index == 0:
+        _sweep_chunks()
     written = 0
     try:
         with open(dest, mode) as fh:
@@ -5313,7 +5396,7 @@ def _chat_email(conn, chat_id: int, message_id: int) -> None:
     by = chat.name_of(conn, g.current_user["id"])
     body = "\n".join([
         f"{by} has written to you in Case Organizer.", "",
-        f"Read it here: {url_for('chat_page', chat=chat_id, _external=True)}", "",
+        f"Read it here: {_site_link('chat_page', chat=chat_id)}", "",
         "This is an automated notification from Case Organizer.",
     ])
     for address in addresses:
@@ -6024,7 +6107,8 @@ def _render_image_thumbnail(img_path: Path, dest: Path, width: int = _THUMB_WIDT
     except ImportError:
         return False
     try:
-        with Image.open(img_path) as im:
+        with Image.open(img_path, formats=case_files.PICTURES) as im:
+            im.draft("RGB", (width * 2, width * 2))         # a large photo is not unpacked whole
             im = ImageOps.exif_transpose(im).convert("RGB")          # a phone held sideways
             if im.width > width:
                 ratio = width / float(im.width)
@@ -6519,7 +6603,7 @@ def api_letterhead_thumbnail(lid: int):
     resp = send_file(str(thumb), mimetype="image/png")
     # URL is versioned by render width, so the bytes for a given URL never
     # change — cache aggressively (a width change yields a fresh URL).
-    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
     return resp
 
 
@@ -7738,7 +7822,7 @@ def api_vakalatnama_thumbnail(vid: int):
     if thumb is None:
         return "Not found", 404
     resp = send_file(str(thumb), mimetype="image/png")
-    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
     return resp
 
 
@@ -8270,7 +8354,8 @@ def api_legal_notice_next_number():
         conn = get_app_db()
         suggestion = _suggest_legal_notice_number(conn)
     except Exception as exc:
-        return jsonify({"ok": False, "msg": f"Unable to determine notice number: {exc}"}), 500
+        log.error("Unable to determine next notice number: %s", exc, exc_info=True)
+        return jsonify({"ok": False, "msg": "Unable to determine the next notice number."}), 500
     return jsonify({"ok": True, "notice_number": suggestion})
 
 
@@ -8372,7 +8457,8 @@ def api_legal_notice_add_to_case():
     try:
         dest.write_bytes(source.read_bytes())
     except OSError as exc:
-        return jsonify({"ok": False, "msg": f"Could not copy notice: {exc}"}), 500
+        log.error("Could not copy notice: %s", exc, exc_info=True)
+        return jsonify({"ok": False, "msg": "Could not copy the notice."}), 500
 
     return jsonify({"ok": True, "saved_as": str(dest)})
 
@@ -8439,7 +8525,7 @@ def letterhead_stamp():
         stamped = _add_page_numbers(stamped, request.form.get("page_numbers"))
     except Exception as exc:  # pragma: no cover - defensive
         log.exception("Letterhead stamping failed")
-        return jsonify({"ok": False, "msg": f"PDF processing error: {exc}"}), 500
+        return jsonify({"ok": False, "msg": "The PDF could not be processed."}), 500
 
     pdf_bytes = stamped.getvalue()
 
@@ -8757,6 +8843,9 @@ def write_postfix_prefill_files(host: str, port: int | str, username: str, passw
     except Exception:
         pass
 
+    # Someone runs this as root, so nothing but a plain address goes into it.
+    if not re.fullmatch(r"[A-Za-z0-9.:_-]+", host) or not str(port).isdigit() or not re.fullmatch(r"[A-Za-z0-9.@+_=-]*", username):
+        return
     script_path = POSTFIX_PREFILL_FILE.with_name("setup-postfix.sh")
     tls_value = "yes" if use_tls else "no"
     script = f"""#!/bin/sh
@@ -8959,7 +9048,7 @@ def admin_settings():
             else:
                 try:
                     token = create_password_reset_token(target_user['id'])
-                    reset_link = url_for("reset_password", token=token, _external=True)
+                    reset_link = _site_link("reset_password", token=token)
                     body = (
                         "Hello,\n\n"
                         "An administrator initiated a password reset for your Case Organizer account.\n"
@@ -9094,7 +9183,7 @@ def __routes():
         f"{r.rule}  [{','.join(sorted(m for m in r.methods if m not in {'HEAD','OPTIONS'}))}]"
         for r in app.url_map.iter_rules()
     ]
-    return "<pre>" + "\n".join(sorted(lines)) + "</pre>"
+    return Response("\n".join(sorted(lines)), mimetype="text/plain")
 
 
 # ---- POST /api/session/keepalive — prevent idle session expiry -----------
@@ -9137,5 +9226,8 @@ if __name__ == "__main__":
         from waitress import serve
         start_digest_scheduler()
         print(f"Case Organizer serving on http://{_host}:{_port}")
-        serve(app, host=_host, port=_port, threads=16)
+        # The proxy's headers are read by LocalProxy, which decides whom to
+        # believe.  Files over 80 MB arrive in slices, so no request is larger.
+        serve(app, host=_host, port=_port, threads=16, clear_untrusted_proxy_headers=False,
+              max_request_body_size=256 * 1024 * 1024)
 

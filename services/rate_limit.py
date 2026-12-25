@@ -28,6 +28,12 @@ def _get_client_ip() -> str:
     return request.remote_addr or "unknown"
 
 
+def _visitor() -> str:
+    from services.proxy import client_ip
+
+    return client_ip()
+
+
 _TABLE_READY = False
 
 
@@ -68,7 +74,7 @@ def is_rate_limited(
     _ensure_table(conn)
 
     if key is None:
-        key = _get_client_ip()
+        key = _visitor()
 
     now = time.time()
     cutoff = now - window_seconds
@@ -90,10 +96,11 @@ def is_rate_limited(
     )
     conn.commit()
 
-    # Periodic cleanup — purge entries older than 2× the window
+    # Periodic cleanup.  Windows differ by action (an hour for one account's
+    # logins), so one action must not clear what another still counts.
     conn.execute(
         "DELETE FROM rate_limit_log WHERE attempted_at < ?",
-        (now - window_seconds * 2,),
+        (now - 86400,),
     )
     conn.commit()
 
@@ -109,7 +116,7 @@ def record_success(conn, action: str, key: Optional[str] = None) -> None:
     _ensure_table(conn)
 
     if key is None:
-        key = _get_client_ip()
+        key = _visitor()
 
     conn.execute(
         "DELETE FROM rate_limit_log WHERE action = ? AND client_key = ?",

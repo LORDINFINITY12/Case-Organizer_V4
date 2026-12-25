@@ -110,6 +110,7 @@ FILE_TYPES: Dict[str, Callable[[bytes], bool]] = {
     "webm": _starts(b"\x1A\x45\xDF\xA3"), "mkv": _starts(b"\x1A\x45\xDF\xA3"), "avi": _riff(b"AVI "),
 }
 # Shown in the browser.  Everything else is sent as a download, whatever it is.
+PICTURES = ("JPEG", "PNG", "GIF", "WEBP")       # all that Pillow is asked to read of what people send
 SHOWN_INLINE = frozenset({
     "pdf", "png", "jpg", "jpeg", "gif", "webp", "txt", "json", "csv",
     "mp3", "aac", "wav", "ogg", "opus", "flac", "m4a", "mp4", "m4v", "mov", "webm",

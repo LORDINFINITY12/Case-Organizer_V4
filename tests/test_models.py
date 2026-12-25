@@ -68,4 +68,4 @@ class TestPasswordResetModel:
         reset = get_password_reset(token)
         assert isinstance(reset, PasswordReset)
         assert reset.user_id == uid
-        assert reset["token"] == token
+        assert reset["token"] != token          # only its hash is kept

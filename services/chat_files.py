@@ -47,7 +47,7 @@ def _picture_size(path: Path) -> tuple:
     from PIL import Image
 
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=files.PICTURES) as im:
             w, h = im.size
             return (h, w) if im.getexif().get(274, 1) >= 5 else (w, h)       # held sideways
     except Exception:               # damaged, or too large to be a photo: shown as a plain file

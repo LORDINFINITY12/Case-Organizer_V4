@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import smtplib
+import socket
+import ssl
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -126,6 +129,25 @@ def _load_smtp_config(
         return _cached_config
 
 
+def _tls_for(host: str) -> ssl.SSLContext:
+    """The mail server has to prove it is *host* before it is given the password.
+    One on this machine or the office network rarely has a certificate that can."""
+    context = ssl.create_default_context()
+    try:
+        own = all(ipaddress.ip_address(a[4][0]).is_private for a in socket.getaddrinfo(host, None))
+    except (OSError, ValueError):
+        own = False
+    if own:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def email_ready() -> None:
+    """Raises EmailConfigError when no email can be sent."""
+    _load_smtp_config()
+
+
 def _as_list(recipient: Union[str, Iterable[str]]) -> list[str]:
     if isinstance(recipient, str):
         return [recipient]
@@ -192,7 +214,7 @@ def send_email(
         with smtplib.SMTP(config.host, config.port, timeout=config.timeout_seconds) as smtp:
             mark("connected")
             if config.use_tls:
-                smtp.starttls()
+                smtp.starttls(context=_tls_for(config.host))
                 mark("tls_ready")
             if config.username and config.password:
                 smtp.login(config.username, config.password)

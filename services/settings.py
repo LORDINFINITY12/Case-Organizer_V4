@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import secrets
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -41,6 +42,14 @@ class SettingsManager:
             secrets_file=(config_dir or _default_config_dir()) / "secrets.enc",
         )
         self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+        # Accounts, keys and settings: nobody else on this computer reads them.
+        for path, mode in ((self.paths.config_dir, 0o700), (self.paths.settings_file, 0o600), (self.paths.secrets_file, 0o600),
+                           (self.paths.config_dir / "master.key", 0o600), (self.paths.config_dir / "organizer.db", 0o600)):
+            try:
+                if path.exists() and path.stat().st_mode & 0o077 & ~mode:
+                    path.chmod(mode)
+            except OSError:             # another owner, or a disk without permissions
+                pass
 
         self._settings: Dict[str, Any] = {}
         self._load_settings()
@@ -101,9 +110,21 @@ class SettingsManager:
             raise RuntimeError("settings.json is corrupted; please repair or delete it.")
 
     def _save_settings(self) -> None:
+        self._write(self.paths.settings_file, json.dumps(self._settings, indent=2, sort_keys=True).encode("utf-8"))
+
+    def _write(self, path: Path, data: bytes) -> None:
+        """Whole or not at all, and readable by this user only."""
         self.paths.config_dir.mkdir(parents=True, exist_ok=True)
-        with self.paths.settings_file.open("w", encoding="utf-8") as fh:
-            json.dump(self._settings, fh, indent=2, sort_keys=True)
+        fd, tmp = tempfile.mkstemp(dir=self.paths.config_dir, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
 
     def _ensure_schema(self) -> None:
         version = int(self._settings.get("schema_version", 0))
@@ -125,7 +146,7 @@ class SettingsManager:
             pass
 
         key = secrets.token_urlsafe(32)
-        key_path.write_text(key, encoding="utf-8")
+        self._write(key_path, key.encode("utf-8"))
         try:
             key_path.chmod(0o600)
         except Exception as exc:
@@ -168,7 +189,7 @@ class SettingsManager:
         fernet = Fernet(key)
         data = json.dumps(payload).encode("utf-8")
         token = fernet.encrypt(data)
-        self.paths.secrets_file.write_bytes(token)
+        self._write(self.paths.secrets_file, token)
 
     def _derive_key(self, passphrase: Optional[str]) -> Optional[bytes]:
         actual = passphrase or self.default_passphrase

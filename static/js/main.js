@@ -2934,7 +2934,7 @@ async function showDirLevel(relPath) {
     }
   } catch (e) {
     if (!dirSearchState.active) return;
-    results.innerHTML = `<div class="result-item">Error: ${e}</div>`;
+    results.innerHTML = `<div class="result-item">Error: ${escapeHtml(e)}</div>`;
   }
 }
 

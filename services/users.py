@@ -125,7 +125,7 @@ def create_password_reset_token(user_id: int, expires_minutes: int = 30) -> str:
         INSERT INTO password_resets(user_id, token, expires_at)
         VALUES(?, ?, ?)
         """,
-        (user_id, token, expires_at),
+        (user_id, _hash_token(token), expires_at),      # reading the database does not give the link
     )
     conn.commit()
     return token
@@ -135,15 +135,10 @@ def get_password_reset(token: str) -> Optional[PasswordReset]:
     if not token:
         return None
     conn = get_app_db()
-    # Scan unconsumed tokens and compare with constant-time equality instead
-    # of relying on the database's string comparison (timing-safe lookup).
-    rows = conn.execute(
-        "SELECT * FROM password_resets WHERE consumed_at IS NULL"
-    ).fetchall()
-    row = None
-    for candidate in rows:
-        if secrets.compare_digest(str(candidate["token"]), token):
-            row = candidate
+    # Only the hash is stored and looked up, so timing tells nothing of the token.
+    row = conn.execute(
+        "SELECT * FROM password_resets WHERE consumed_at IS NULL AND token = ?", (_hash_token(token),)
+    ).fetchone()
     if not row:
         return None
     expires_at_raw = row["expires_at"]
