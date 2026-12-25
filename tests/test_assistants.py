@@ -611,11 +611,7 @@ class TestTheRest:
         about = json.loads(z.read("plugin.json"))["extensions"]["com.openai"]["interface"]
         assert about["composerIcon"].removeprefix("./") in z.namelist()
         server = json.loads(z.read("mcp.json"))["mcpServers"]["case-organizer"]
-        assert server["url"] == BASE + "/mcp" and server["type"] == "streamable-http"
-        auth, told = server["extensions"]["com.openai"]["auth"], person.get("/.well-known/oauth-authorization-server", base_url=BASE).get_json()
-        assert auth["type"] == "oauth" and auth["resource"] == server["url"]
-        assert [auth[k] for k in ("authorizationUrl", "tokenUrl", "registrationUrl")] == [
-            told[k] for k in ("authorization_endpoint", "token_endpoint", "registration_endpoint")]
+        assert server == {"type": "streamable-http", "url": BASE + "/mcp"}      # ChatGPT drops a server with any field more
         assert person.get("/account/plugin.zip", base_url="http://localhost").status_code == 200       # this computer
         skills = [n for n in z.namelist() if n.endswith("SKILL.md")]
         assert len(skills) == 5

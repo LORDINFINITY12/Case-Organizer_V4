@@ -2236,11 +2236,10 @@ def account_plugin():
     if g.current_user["role"] == "intern" or not base:
         flash("Open Case Organizer at its https address to download the plugin.", "error")
         return redirect(url_for("account"))
-    server = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {"case-organizer": {
-        "type": "streamable-http", "url": base + "/mcp", "extensions": {"com.openai": {"auth": {
-            "type": "oauth", "authorizationUrl": base + "/oauth/authorize", "tokenUrl": base + "/oauth/token",
-            "registrationUrl": base + "/oauth/register", "client": {"mode": "dcr"}, "resource": base + "/mcp",
-            "authorizationServerBase": base, "baseScopes": list(oauth.SCOPES)}}}}}}
+    # Only what the format allows: one field more, and ChatGPT's desktop app drops
+    # the server without a word.  It learns of the sign-in from the server itself.
+    server = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
+        "case-organizer": {"type": "streamable-http", "url": base + "/mcp"}}}
     data = BytesIO()
     folder = Path(app.root_path, app.template_folder, "plugin")
     # ChatGPT refuses a second plugin of the same name, so each address has its own.
