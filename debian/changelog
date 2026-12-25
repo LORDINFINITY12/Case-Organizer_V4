@@ -1,3 +1,25 @@
+case-organizer (4.13) stable; urgency=medium
+
+  * Every case has a page of its own: court, case number, diary number, CNR
+    number and bench; notice, process fee, service, appearance and replies of
+    each respondent; hearings, files, applications, earlier cases, case note,
+    brief and office reports. Each part is edited where it is shown.
+  * After a hearing, what happened, what the court said, what has to be done by
+    whom and the next date are noted in one window. The order can be attached
+    as a PDF and is read in. Every hearing can be corrected from its row.
+  * Add Hearing starts on the next date that was already given.
+  * Office reports for any court, filled in from the case, typed on the page and
+    saved in the case as a PDF named after the next date.
+  * Search finds a case by its numbers and by what is noted about it, and a
+    result opens in place with its court details and next hearing.
+  * The home page lists the next hearings below the four boxes.
+  * A case note shows its bold, italics and tables on the case page, and a line
+    break inside a table no longer breaks it.
+  * Undoing the deletion of a hearing also brings back its links.
+  * An upgrade of the database is done once and kept at once.
+
+ -- Swaraj Aggarwal <swaraj1010746160@gmail.com>  Fri, 25 Dec 2026 13:52:00 +0530
+
 case-organizer (4.12) stable; urgency=medium
 
   * New Files page in the account menu, for admins and staff: every case file

@@ -50,6 +50,14 @@ The home dashboard is the launchpad for every core feature — create and manage
 
 ![Files page inside a case](static/img/screenshots/files.png)
 
+**Case page** — court details, notice and replies, hearings, files, applications, earlier cases, note, brief and office reports of one case, each edited where it is shown:
+
+![Case page](static/img/screenshots/case-page.png)
+
+**Office report** — filled in from the case, typed on like a page, and saved in the case as a PDF:
+
+![Office report typed on the page](static/img/screenshots/office-report.png)
+
 ### Case law
 
 **Search Case Law** — Name tab with each party option on its own full-width row, over an FTS5-indexed case-law store with structured citations:
