@@ -2237,25 +2237,26 @@ def account_plugin():
     if g.current_user["role"] == "intern" or not base:
         flash("Open Case Organizer at its https address to download the plugin.", "error")
         return redirect(url_for("account"))
-    # Only what the format allows: one field more, and ChatGPT's desktop app drops
-    # the server without a word.  It learns of the sign-in from the server itself.
-    server = {"$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json", "mcpServers": {
-        "case-organizer": {"type": "streamable-http", "url": base + "/mcp"}}}
+    # OpenAI's Codex layout: in its other one, with mcp.json, ChatGPT's desktop app
+    # drops a server that says how to sign in, and calls the plugin connected.
+    server = {"mcpServers": {"case-organizer": {
+        "type": "streamable-http", "url": base + "/mcp", "extensions": {"com.openai": {"auth": {
+            "type": "oauth", "authorizationUrl": base + "/oauth/authorize", "tokenUrl": base + "/oauth/token",
+            "registrationUrl": base + "/oauth/register", "client": {"mode": "dcr"}, "resource": base + "/mcp",
+            "authorizationServerBase": base, "baseScopes": list(oauth.SCOPES)}}}}}}
     data = BytesIO()
     folder = Path(app.root_path, app.template_folder, "plugin")
-    # ChatGPT refuses a second plugin of the same name, so each address has its own.
-    about = json.loads((folder / "plugin.json").read_text(encoding="utf-8"))
-    host = urlsplit(base).hostname.removeprefix("www.")
-    about["name"] = "case-organizer-" + re.sub(r"[^a-z0-9]+", "-", host)[:45].strip("-")
-    if host.count(".") > 1 and not host[0].isdigit():
-        about["extensions"]["com.openai"]["interface"]["displayName"] = f"Case Organizer {host.split('.')[0].title()}"[:30]
+    files = {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+    files["assets/icon.png"] = Path(app.static_folder, "img", "icon.png").read_bytes()
+    files[".mcp.json"] = json.dumps(server, indent=2).encode()
+    about = json.loads(files.pop("plugin.json"))
+    about["interface"]["websiteURL"] = base
+    # ChatGPT refuses a second plugin of the same name, even one it no longer shows.
+    about["name"] += "-" + hashlib.sha256(repr((about, files)).encode()).hexdigest()[:6]
+    files[".codex-plugin/plugin.json"] = json.dumps(about, indent=2).encode()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
-        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-            if path.name != "plugin.json":
-                z.write(path, path.relative_to(folder).as_posix())
-        z.write(Path(app.static_folder, "img", "icon.png"), "assets/icon.png")
-        z.writestr("plugin.json", json.dumps(about, indent=2))
-        z.writestr("mcp.json", json.dumps(server, indent=2))
+        for name, content in files.items():
+            z.writestr(name, content)
     data.seek(0)
     return send_file(data, mimetype="application/zip", as_attachment=True, download_name="case-organizer-plugin.zip", max_age=0)
 

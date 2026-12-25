@@ -607,11 +607,17 @@ class TestTheRest:
         person = app.test_client()
         sign_in(person, test_user)
         z = zipfile.ZipFile(io.BytesIO(person.get("/account/plugin.zip", base_url=BASE).data))
-        assert json.loads(z.read("plugin.json"))["name"] == "case-organizer-localhost"
-        about = json.loads(z.read("plugin.json"))["extensions"]["com.openai"]["interface"]
-        assert about["composerIcon"].removeprefix("./") in z.namelist()
-        server = json.loads(z.read("mcp.json"))["mcpServers"]["case-organizer"]
-        assert server == {"type": "streamable-http", "url": BASE + "/mcp"}      # ChatGPT drops a server with any field more
+        about = json.loads(z.read(".codex-plugin/plugin.json"))
+        assert re.fullmatch(r"case-organizer-[0-9a-f]{6}", about["name"]) and about["interface"]["displayName"] == "Case Organizer"
+        assert about["interface"]["composerIcon"].removeprefix("./") in z.namelist()
+        assert about["mcpServers"] == "./.mcp.json" and not {"plugin.json", "mcp.json"} & set(z.namelist())     # see account_plugin
+        server = json.loads(z.read(".mcp.json"))["mcpServers"]["case-organizer"]
+        auth, told = server["extensions"]["com.openai"]["auth"], person.get("/.well-known/oauth-authorization-server", base_url=BASE).get_json()
+        assert server["url"] == auth["resource"] == BASE + "/mcp" and auth["type"] == "oauth"
+        assert [auth[k] for k in ("authorizationUrl", "tokenUrl", "registrationUrl")] == [
+            told[k] for k in ("authorization_endpoint", "token_endpoint", "registration_endpoint")]
+        again = zipfile.ZipFile(io.BytesIO(person.get("/account/plugin.zip", base_url=BASE).data))
+        assert json.loads(again.read(".codex-plugin/plugin.json"))["name"] == about["name"]       # the same until something changes
         assert person.get("/account/plugin.zip", base_url="http://localhost").status_code == 200       # this computer
         skills = [n for n in z.namelist() if n.endswith("SKILL.md")]
         assert len(skills) == 5
