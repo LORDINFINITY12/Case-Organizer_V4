@@ -192,18 +192,23 @@ def live(conn: sqlite3.Connection, grant: int) -> Optional[Dict[str, Any]]:
     return dict(row) if row else None
 
 
-# ---- Seen and ended under My Account ---------------------------------------
+# ---- Seen and ended under AI Plugins ---------------------------------------
 
 def connections(conn: sqlite3.Connection, user_id: int) -> List[Dict[str, Any]]:
-    """Each with the last things it changed.  One never finished is not shown."""
-    found = [dict(r) for r in conn.execute(
+    """One never finished is not shown."""
+    return [dict(r) for r in conn.execute(
         "SELECT * FROM oauth_grants g WHERE user_id = ? AND EXISTS"
         " (SELECT 1 FROM oauth_secrets s WHERE s.grant_id = g.id AND s.kind = 'refresh' AND s.expires_at >= ?)"
         " ORDER BY id DESC", (user_id, int(time.time())))]
-    for g in found:
-        g["changes"] = [dict(r) for r in conn.execute(
-            "SELECT what, at FROM oauth_changes WHERE grant_id = ? ORDER BY id DESC LIMIT 20", (g["id"],))]
-    return found
+
+
+def changes(conn: sqlite3.Connection, user_id: int, page: int = 0, many: int = 50) -> Dict[str, Any]:
+    """All that was changed for this person, the newest first, also by what is
+    no longer connected.  Page 0 is the first page, not asked for by number."""
+    at = max(page, 1)
+    rows = [dict(r) for r in conn.execute("SELECT name, what, at FROM oauth_changes WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                                          (user_id, many + 1, (at - 1) * many))]
+    return {"rows": rows[:many], "page": page, "newer": at - 1, "older": at + 1 if len(rows) > many else 0}
 
 
 def note(conn: sqlite3.Connection, grant: Mapping[str, Any], what: str) -> None:

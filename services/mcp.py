@@ -850,6 +850,19 @@ def call(app: App, name: Any, given: Any, *, write: bool, note: Callable[[str], 
     return {"content": [{"type": "text", "text": json.dumps(found, ensure_ascii=False)}], "structuredContent": found, "isError": False}
 
 
+# How the log under AI Plugins says it.
+DONE = {
+    "create_case": "Case created", "change_case": "Case details changed", "save_court_details": "Court details saved",
+    "save_party": "Party's stage saved", "save_application": "Application saved", "save_earlier_case": "Earlier case linked",
+    "remove_case_entry": "Entry removed from case", "add_event": "Added to calendar", "change_event": "Calendar entry changed",
+    "delete_event": "Calendar entry deleted", "mark_done": "Marked as done", "note_hearing": "Hearing noted",
+    "attach_order": "Order attached", "file_in_case": "Paper filed", "add_file": "File added", "make_case_folders": "Folders made",
+    "make_folder": "Folder made", "rename_file": "Renamed", "move_files": "Files moved or copied", "delete_files": "Files deleted",
+    "restore_files": "Files restored", "undo_files": "File change undone", "join_files": "Files joined into a PDF",
+    "add_case_law": "Judgment added", "make_office_report": "Office report made",
+}
+
+
 def _what(t: Tool, given: Mapping[str, Any], found: Mapping[str, Any]) -> str:
     """One line for the person: what was changed, and where."""
     e = found.get("event") or found.get("deleted") or found.get("hearing") or {}
@@ -857,8 +870,8 @@ def _what(t: Tool, given: Mapping[str, Any], found: Mapping[str, Any]) -> str:
     where = found.get("file") or found.get("folder") or found.get("path") or e.get("case") or found.get("case") or given.get("case") or given.get("folder") or ""
     if not where:
         where = ", ".join(map(str, given.get("paths") or found.get("restored") or []))[:200]
-    about = " ".join(filter(None, (e.get("title"), e.get("date"))))
-    return ": ".join(filter(None, (t.title, about, str(where))))
+    about = " ".join(filter(None, (e.get("title"), "/".join(reversed(str(e.get("date") or "").split("-"))))))
+    return ": ".join(filter(None, (DONE.get(t.name, t.title), about, str(where))))
 
 
 # What an assistant may ask before anyone has signed in.  Nothing here opens the

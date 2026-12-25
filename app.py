@@ -18,7 +18,6 @@ import sqlite3
 import shutil
 import secrets
 import tempfile
-import zipfile
 from concurrent.futures import TimeoutError as FutureTimeout
 from io import BytesIO
 from html.parser import HTMLParser
@@ -1966,17 +1965,11 @@ def account():
                 invalidate_user_sessions(user['id'], except_token=current_token)
                 mark_user_login(user['id'])
                 flash("Password updated successfully.", "success")
-        elif form_name == "disconnect":
-            conn = get_app_db()
-            if oauth.end(conn, request.form.get("connection", 0, type=int), user["id"]):
-                conn.commit()
-                flash("Disconnected.", "success")
         else:
             flash("Unknown action submitted.", "error")
 
     try:
-        return render_template("account.html", connections=oauth.connections(get_app_db(), user["id"]),
-                               address=_own_address(), when=lambda t: datetime.fromtimestamp(t).strftime("%d %b %Y, %H:%M"))
+        return render_template("account.html")
     except Exception:
         return render_template_string("""
             <!doctype html><title>My Account</title>
@@ -2002,6 +1995,18 @@ def _own_address() -> str:
     here, known = request.host_url.rstrip("/"), settings_manager.get("site_addresses") or []
     own = request.host.rsplit(":", 1)[0] in {"localhost", "127.0.0.1"}
     return here if own or (request.is_secure and (here in known or not known)) else ""
+
+
+def _day_and_time(at: int) -> str:
+    return datetime.fromtimestamp(at).strftime("%d/%m/%Y %H:%M")
+
+
+def _log_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """'Paper filed: 2026/Dec/A v. B/Bail/x.pdf' in the columns of the log."""
+    done, _, rest = row["what"].partition(": ")
+    found = re.fullmatch(r"(?:(.*?): )?\d{4}/[A-Z][a-z]{2}/([^/]+)(?:/(.*))?", rest, re.S)
+    about, case, inside = found.groups() if found else (rest, "", "")
+    return {**row, "done": done, "case": case, "about": ", ".join(filter(None, (about, (inside or "").replace("/", " / "))))}
 
 
 def _oauth_reply(data: Dict[str, Any], status: int = 200):
@@ -2102,7 +2107,7 @@ def oauth_authorize():
     at = urlsplit(back)
     g.form_may_lead_to = f"{at.scheme}://{at.netloc}"
     before = next(iter(oauth.there_already(conn, user["id"], client)), None)
-    return render_template("connect.html", name=name, own=oauth.OWN, before=before, when=lambda t: datetime.fromtimestamp(t).strftime("%d %b %Y, %H:%M"), only_read=set(asked.get("scope", "").split()) - {"offline_access"} == {"read"})
+    return render_template("connect.html", name=name, own=oauth.OWN, before=before, when=_day_and_time, only_read=set(asked.get("scope", "").split()) - {"offline_access"} == {"read"})
 
 
 @app.post("/oauth/token")
@@ -2233,42 +2238,25 @@ def assistant_file(token: str):
     except mcp.ToolError as exc:
         return jsonify({"ok": False, "msg": str(exc)}), 409
     conn = get_app_db()
-    oauth.note(conn, grant, f"Add a file to a folder: {done['rel']}")
+    oauth.note(conn, grant, f"File added: {done['rel']}")
     conn.commit()
     return jsonify({"ok": True, "file": done["rel"]})
 
 
-@app.get("/account/plugin.zip")
+@app.route("/ai-plugins", methods=["GET", "POST"])
 @require_login
-def account_plugin():
-    """The one file to add to ChatGPT: how the office's work is done, and this
-    server with its sign-in, which ChatGPT then has to go through."""
-    base = _own_address()
-    if g.current_user["role"] == "intern" or not base:
-        flash("Open Case Organizer at its https address to download the plugin.", "error")
-        return redirect(url_for("account"))
-    # OpenAI's Codex layout: in its other one, with mcp.json, ChatGPT's desktop app
-    # drops a server that says how to sign in, and calls the plugin connected.
-    server = {"mcpServers": {"case-organizer": {
-        "type": "streamable-http", "url": base + "/mcp", "extensions": {"com.openai": {"auth": {
-            "type": "oauth", "authorizationUrl": base + "/oauth/authorize", "tokenUrl": base + "/oauth/token",
-            "registrationUrl": base + "/oauth/register", "client": {"mode": "dcr"}, "resource": base + "/mcp",
-            "authorizationServerBase": base, "baseScopes": list(oauth.SCOPES)}}}}}}
-    data = BytesIO()
-    folder = Path(app.root_path, app.template_folder, "plugin")
-    files = {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
-    files["assets/icon.png"] = Path(app.static_folder, "img", "icon.png").read_bytes()
-    files[".mcp.json"] = json.dumps(server, indent=2).encode()
-    about = json.loads(files.pop("plugin.json"))
-    about["interface"]["websiteURL"] = base
-    # ChatGPT refuses a second plugin of the same name, even one it no longer shows.
-    about["name"] += "-" + hashlib.sha256(repr((about, files)).encode()).hexdigest()[:6]
-    files[".codex-plugin/plugin.json"] = json.dumps(about, indent=2).encode()
-    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, content in files.items():
-            z.writestr(name, content)
-    data.seek(0)
-    return send_file(data, mimetype="application/zip", as_attachment=True, download_name="case-organizer-plugin.zip", max_age=0)
+def ai_plugins():
+    """What a person has connected, and all that it changed for them."""
+    conn, user = get_app_db(), g.current_user
+    if request.method == "POST":
+        if oauth.end(conn, request.form.get("connection", 0, type=int), user["id"]):
+            conn.commit()
+            flash("Disconnected.", "success")
+        return redirect(url_for("ai_plugins"))
+    log_page = oauth.changes(conn, user["id"], request.args.get("page", 0, type=int))
+    log_page["rows"] = [_log_row(r) for r in log_page["rows"]]
+    return render_template("ai_plugins.html", connections=oauth.connections(conn, user["id"]), address=_own_address(),
+                           log=log_page, when=_day_and_time)
 
 
 # ════════════════════════════════════════════════════════════════════

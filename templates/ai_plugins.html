@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark">
+  <script nonce="{{ csp_nonce }}">
+      (function () {
+          try {
+              const KEY = 'caseOrg.theme';
+              const saved = localStorage.getItem(KEY);
+              const wantsDark = saved ? (saved === 'dark')
+                  : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+              const defaultDark = true;
+              const useDark = saved ? (saved === 'dark') : defaultDark || wantsDark;
+              if (useDark) document.documentElement.setAttribute('data-theme', 'dark');
+          } catch (e) {}
+      })();
+  </script>
+  <title>Case Organizer – AI Plugins</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <link rel="stylesheet" href="{{ static_url('css/style.css') }}" />
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/Case_Organizer_logo.png') }}" />
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  {% include '_pwa_head.html' %}
+</head>
+<body data-role="{{ current_user.role if current_user else '' }}">
+  <div class="app-shell">
+    <header class="topbar">
+      <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
+      <div class="spacer"></div>
+      {% if current_user %}
+        <div class="user" data-user-menu>
+          <span class="user-menu-toggle"
+                role="button"
+                tabindex="0"
+                data-user-menu-toggle
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Toggle account menu"
+                title="Account menu">
+            <span class="user-email-display">{{ current_user.display_name or current_user.email }}</span>
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </span>
+          <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
+            {% include "_user_menu.html" %}
+          </div>
+        </div>
+      {% endif %}
+      {% if not current_user %}
+        <div class="user">Guest</div>
+      {% endif %}
+      <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+        <i class="fa-solid fa-moon"></i>
+      </button>
+      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout" title="Logout">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </form>
+    </header>
+
+    <main class="home ai-plugins enter-animate">
+      {% include "_flash.html" %}
+
+      <h1>AI Plugins</h1>
+
+      <nav class="glow-tabs" role="tablist" aria-label="AI Plugins sections">
+        <button class="glow-tab{{ '' if log.page else ' active' }}" role="tab" aria-selected="{{ 'false' if log.page else 'true' }}" aria-controls="panel-connections" data-tab="connections">Connections</button>
+        <button class="glow-tab{{ ' active' if log.page else '' }}" role="tab" aria-selected="{{ 'true' if log.page else 'false' }}" aria-controls="panel-log" data-tab="log">Log</button>
+      </nav>
+
+      <div class="glow-panel{{ '' if log.page else ' active' }}" id="panel-connections" role="tabpanel"{{ ' hidden' if log.page else '' }}>
+        <div class="settings-stack">
+          <section class="settings-card">
+            <h2>Connect a Plugin</h2>
+            {% if address %}
+            <label for="server-address">Server address</label>
+            <input id="server-address" type="text" readonly value="{{ address }}/mcp">
+            <p class="form-help">In ChatGPT or Claude, add a custom MCP server with this address and choose OAuth. You then sign in here and choose what it may do.</p>
+            <button type="button" class="btn-primary" id="copy-address">Copy Address</button>
+            {% else %}
+            <p class="form-help">Open Case Organizer at its https address to connect a plugin.</p>
+            {% endif %}
+          </section>
+
+          <section class="settings-card">
+            <h2>Connected Plugins</h2>
+            <div class="table-wrapper">
+              <table class="settings-table">
+                <thead>
+                  <tr><th>Plugin</th><th>Access</th><th>Connected</th><th>Last Used</th><th></th></tr>
+                </thead>
+                <tbody>
+                  {% for c in connections %}
+                    <tr>
+                      <td data-label="Plugin">{{ c.name }}</td>
+                      <td data-label="Access">{{ 'Read and Change' if 'write' in c.scope else 'Only Read' }}</td>
+                      <td data-label="Connected">{{ when(c.created_at) }}</td>
+                      <td data-label="Last used">{{ when(c.last_used_at) if c.last_used_at else 'Never' }}</td>
+                      <td class="settings-actions-cell" data-label="">
+                        <form method="post" class="settings-inline-form" data-disconnect="{{ c.name }}">
+                          {{ csrf_input }}
+                          <input type="hidden" name="connection" value="{{ c.id }}">
+                          <button type="submit" class="btn-danger">Disconnect</button>
+                        </form>
+                      </td>
+                    </tr>
+                  {% else %}
+                    <tr><td colspan="5" class="empty-state">No plugins connected.</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <div class="glow-panel{{ ' active' if log.page else '' }}" id="panel-log" role="tabpanel"{{ '' if log.page else ' hidden' }}>
+        <div class="settings-stack">
+          <section class="settings-card">
+            <h2>Changes Made by Plugins</h2>
+            <div class="table-wrapper">
+              <table class="settings-table">
+                <thead>
+                  <tr><th>Date</th><th>Plugin</th><th>Change</th><th>Case</th><th>Details</th></tr>
+                </thead>
+                <tbody>
+                  {% for x in log.rows %}
+                    <tr>
+                      <td data-label="Date" class="log-short">{{ when(x.at) }}</td>
+                      <td data-label="Plugin">{{ x.name }}</td>
+                      <td data-label="Change" class="log-short">{{ x.done }}</td>
+                      <td data-label="Case">{{ x.case or '—' }}</td>
+                      <td data-label="Details" class="log-details">{{ x.about or '—' }}</td>
+                    </tr>
+                  {% else %}
+                    <tr><td colspan="5" class="empty-state">No changes yet.</td></tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% if log.newer or log.older %}
+            <div class="log-pages">
+              {% if log.newer %}<a class="btn-secondary" href="{{ url_for('ai_plugins', page=log.newer) }}">Newer</a>{% endif %}
+              {% if log.older %}<a class="btn-secondary" href="{{ url_for('ai_plugins', page=log.older) }}">Older</a>{% endif %}
+            </div>
+            {% endif %}
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script nonce="{{ csp_nonce }}">
+    window.CaseOrg = Object.assign(window.CaseOrg || {}, {
+      isAdmin: {{ 'true' if current_user and current_user.role == 'admin' else 'false' }}
+    });
+  </script>
+  <script src="{{ static_url('js/main.js') }}"></script>
+  <script nonce="{{ csp_nonce }}">
+  (function () {
+    const tabs = document.querySelectorAll('.glow-tab');
+    tabs.forEach(t => t.addEventListener('click', () => {
+      tabs.forEach(o => {
+        const on = o === t, panel = document.getElementById('panel-' + o.dataset.tab);
+        o.classList.toggle('active', on);
+        o.setAttribute('aria-selected', on ? 'true' : 'false');
+        panel.classList.toggle('active', on);
+        panel.hidden = !on;
+      });
+    }));
+    document.querySelectorAll('[data-disconnect]').forEach(f => f.addEventListener('submit', (e) => {
+      if (!confirm(`Disconnect ${f.dataset.disconnect}? It can no longer open Case Organizer until you connect it again.`)) e.preventDefault();
+    }));
+    document.getElementById('copy-address')?.addEventListener('click', (e) => {
+      const button = e.currentTarget;
+      document.getElementById('server-address').select();
+      if (!document.execCommand('copy')) return;      // it stays selected, to copy by hand
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy Address'; }, 1500);
+    });
+  })();
+  </script>
+</body>
+</html>

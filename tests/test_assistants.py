@@ -301,14 +301,14 @@ class TestSignIn:
     def test_it_ends(self, app, db, test_user, outside):
         from services.users import create_user, get_user_by_id, set_user_active, set_user_password
         person, cid, _, got = connect(app, test_user, outside)
-        page = person.get("/account", base_url=BASE).get_data(True)
-        assert BASE + "/mcp" in page and "Can read and change" in page
+        page = person.get("/ai-plugins", base_url=BASE).get_data(True)
+        assert BASE + "/mcp" in page and "Read and Change" in page
         number = re.search(r'name="connection" value="(\d+)"', page)[1]
         other = get_user_by_id(create_user("other@example.com", "OtherPass1!", role="admin"))
         stranger = app.test_client()
         sign_in(stranger, other)
         for who, status in ((stranger, 200), (person, 401)):
-            who.post("/account", base_url=BASE, data={"_csrf_token": "t", "form_name": "disconnect", "connection": number})
+            who.post("/ai-plugins", base_url=BASE, data={"_csrf_token": "t", "connection": number})
             assert rpc(outside, got["access_token"], "ping").status_code == status
         for end in (lambda: set_user_password(test_user.id, "Another1!"), lambda: set_user_active(test_user.id, False)):
             got = connect(app, test_user, outside)[3]
@@ -598,108 +598,54 @@ class TestTheRest:
         gpt = Assistant(outside, got["access_token"])
         case = gpt("create_case", petitioner="A & Sons", respondent="B", our_party="Petitioner")["case"]
         gpt("find_cases")
-        page = person.get("/account", base_url=BASE).get_data(True)
-        assert "Create a case" in page and "Find cases" not in page and "A &amp; Sons" in page
+        page = person.get("/ai-plugins", base_url=BASE).get_data(True)
+        assert "Case created" in page and "Find cases" not in page and "A &amp; Sons" in page
         assert case
 
-    def test_the_plugin(self, app, test_user, root):
-        import zipfile
-        person = app.test_client()
-        sign_in(person, test_user)
-        z = zipfile.ZipFile(io.BytesIO(person.get("/account/plugin.zip", base_url=BASE).data))
-        about = json.loads(z.read(".codex-plugin/plugin.json"))
-        assert re.fullmatch(r"case-organizer-[0-9a-f]{6}", about["name"]) and about["interface"]["displayName"] == "Case Organizer"
-        assert about["interface"]["composerIcon"].removeprefix("./") in z.namelist()
-        assert about["mcpServers"] == "./.mcp.json" and not {"plugin.json", "mcp.json"} & set(z.namelist())     # see account_plugin
-        server = json.loads(z.read(".mcp.json"))["mcpServers"]["case-organizer"]
-        auth, told = server["extensions"]["com.openai"]["auth"], person.get("/.well-known/oauth-authorization-server", base_url=BASE).get_json()
-        assert server["url"] == auth["resource"] == BASE + "/mcp" and auth["type"] == "oauth"
-        assert [auth[k] for k in ("authorizationUrl", "tokenUrl", "registrationUrl")] == [
-            told[k] for k in ("authorization_endpoint", "token_endpoint", "registration_endpoint")]
-        again = zipfile.ZipFile(io.BytesIO(person.get("/account/plugin.zip", base_url=BASE).data))
-        assert json.loads(again.read(".codex-plugin/plugin.json"))["name"] == about["name"]       # the same until something changes
-        assert person.get("/account/plugin.zip", base_url="http://localhost").status_code == 200       # this computer
-        skills = [n for n in z.namelist() if n.endswith("SKILL.md")]
-        assert len(skills) == 5
-        for n in skills:
-            text = z.read(n).decode()
-            assert text.startswith("---\nname: " + n.split("/")[1] + "\ndescription: ")
-            for word in re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", text):      # tools it speaks of are there
-                assert word in mcp.TOOLS or any(word in t.boxes for t in mcp.TOOLS.values()) or word in mcp.REPORT_BOXES, (n, word)
 
+class TestLog:
+    def test_every_change_has_its_words(self):
+        assert set(mcp.DONE) == {t.name for t in mcp.TOOLS.values() if not t.reads} - {"get_upload_link"}
 
-def refused_by_chatgpt(data):
-    """What OpenAI's upload check would say, rule by rule, from
-    developers.openai.com/plugins/deploy/submission-errors (December 2026)."""
-    import zipfile
-    from PIL import Image
-    z, wrong = zipfile.ZipFile(io.BytesIO(data)), []
+    def test_the_columns(self):
+        from app import _log_row
+        row = lambda what: [_log_row({"what": what})[k] for k in ("done", "case", "about")]
+        assert row("Paper filed: 2026/Dec/A v. B/Bail/Notes/x.pdf") == ["Paper filed", "A v. B", "Bail / Notes / x.pdf"]
+        assert row("Added to calendar: Hearing 05/01/2027: 2026/Dec/A v. B") == ["Added to calendar", "A v. B", "Hearing 05/01/2027"]
+        assert row("Added to calendar: Re: costs 05/01/2027: 2026/Dec/A v. B") == ["Added to calendar", "A v. B", "Re: costs 05/01/2027"]
+        assert row("Files deleted: 2026/Dec/A v. B/x.pdf, 2026/Dec/A v. B/y.pdf")[0] == "Files deleted"
+        assert row("Judgment added") == ["Judgment added", "", ""]
+        assert row("Folder made: Office/Forms") == ["Folder made", "", "Office/Forms"]
 
-    def rule(name, holds):
-        if not holds:
-            wrong.append(name)
-
-    def text(box, name, longest, where="", needed=True):
-        value = box.get(name)
-        rule(f"{where}{name}", value is None and not needed or isinstance(value, str) and value.strip()
-             and len(value) <= longest and not re.search(r"[\x00-\x09\x0b-\x1f\x7f]", value))
-
-    names = z.namelist()
-    rule("archive size", len(data) < 100e6 and len(names) < 5000 and z.testzip() is None)
-    rule("archive paths", len({n.casefold() for n in names}) == len(names) and not any(
-        n != n.strip() or "\\" in n or n.startswith("/") or "//" in n or ".." in n.split("/") or n.count("/") > 19 for n in names))
-    rule("one manifest", {n for n in names if n.endswith("plugin.json")} == {".codex-plugin/plugin.json"})
-    about = json.loads(z.read(".codex-plugin/plugin.json"))
-    rule("name", re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", about["name"]) and len(about["name"]) <= 64)
-    rule("version", re.fullmatch(r"\d+\.\d+\.\d+", about["version"]))
-    text(about, "description", 1024)
-    text(about.get("author", {}), "name", 120, "author.")
-    face = about.get("interface", {})
-    for name, longest in (("displayName", 30), ("shortDescription", 30), ("longDescription", 4000), ("developerName", 80)):
-        text(face, name, longest, "interface.")
-    rule("category", face.get("category") in {
-        "Productivity", "Creativity", "Developer Tools", "Business & Operations", "Data & Analytics", "Communication",
-        "Education & Research", "Security", "Finance", "Healthcare", "Travel", "Entertainment", "Other"})
-    able, asks = face.get("capabilities"), face.get("defaultPrompt", [])
-    rule("capabilities", isinstance(able, list) and len(able) <= 20 and all(isinstance(c, str) and 0 < len(c.strip()) <= 120 for c in able))
-    rule("defaultPrompt", len(asks) <= 3 and len(set(asks)) == len(asks) and all(0 < len(a.strip()) <= 128 and "\n" not in a for a in asks))
-    for name in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
-        rule(name, name not in face or re.fullmatch(r"https://[^\s@]{1,1000}", face[name]))
-    for name in ("logo", "composerIcon"):
-        path = face.get(name, "")
-        rule(name, path.startswith("./") and path[2:] in names)
-        if path[2:] in names:
-            picture = Image.open(io.BytesIO(z.read(path[2:])))
-            rule(name + " picture", picture.format == "PNG" and path.endswith(".png") and picture.width == picture.height
-                 and 48 <= picture.width <= 4096 and len(z.read(path[2:])) <= 5 * 2**20)
-    rule("skills", about.get("skills") == "./skills/")
-    folders = {n.split("/")[1] for n in names if n.startswith("skills/")}
-    said = []
-    for folder in folders:
-        rule(f"skill {folder}", f"skills/{folder}/SKILL.md" in names and not folder.startswith("."))
-        head, body = re.fullmatch(r"---\n(.*?)\n---\n(.*)", z.read(f"skills/{folder}/SKILL.md").decode(), re.S).groups()
-        box = dict(line.split(": ", 1) for line in head.split("\n"))
-        said.append(box["name"])
-        rule(f"skill {folder} head", set(box) == {"name", "description"} and 0 < len(box["description"]) <= 1024 and body.strip()
-             and not any(": " in v or " #" in v or v[0] in "[]{}>|*&!%#`@,?'\"-" for v in box.values()))       # plain YAML
-        rule(f"skill {folder} name", len(about["name"] + ":" + box["name"]) <= 64)
-    rule("skill names", said and len(set(said)) == len(said))
-    rule("mcpServers", about.get("mcpServers") == "./.mcp.json" and ".mcp.json" in names)
-    servers = json.loads(z.read(".mcp.json"))["mcpServers"]
-    rule("one server", len(servers) == 1 and all(n.strip() for n in servers))
-    for server in servers.values():
-        auth = server["extensions"]["com.openai"]["auth"]
-        rule("sign-in", auth["type"] == "oauth" and auth["client"] == {"mode": "dcr"})
-        rule("sign-in addresses", all(re.fullmatch(r"https://[^\s@#]+", u) for u in (
-            server["url"], *(auth[k] for k in ("authorizationUrl", "tokenUrl", "registrationUrl", "resource", "authorizationServerBase")))))
-    return wrong
-
-
-def test_chatgpt_takes_the_plugin(app, test_user, root):
-    person = app.test_client()
-    sign_in(person, test_user)
-    data = person.get("/account/plugin.zip", base_url=BASE).data
-    assert refused_by_chatgpt(data) == []
+    def test_changes_are_kept_and_paged(self, app, outside, test_user, test_admin, case):
+        person, _, _, got = connect(app, test_user, outside)
+        gpt = Assistant(outside, got["access_token"])
+        gpt("add_event", case=case, kind="hearing", date="2027-01-05")
+        see = lambda who, **q: who.get("/ai-plugins", base_url=BASE, query_string=q).get_data(True)
+        page = see(person)
+        assert "05/01/2027" in page and "Added to calendar" in page
+        assert f'<td data-label="Case">{case.split("/")[2]}</td>' in page.replace("&#39;", "'")
+        number = re.findall(r'name="connection" value="(\d+)"', page)
+        for n in number:
+            person.post("/ai-plugins", base_url=BASE, data={"_csrf_token": "t", "connection": n})
+        page = see(person)
+        assert "No plugins connected." in page and "05/01/2027" in page          # the log stays
+        other = app.test_client()
+        sign_in(other, test_admin)
+        assert "05/01/2027" not in see(other) and "No changes yet." in see(other)
+        from services import oauth
+        with app.app_context():
+            from services.db import get_app_db
+            conn = get_app_db()
+            for i in range(120):
+                oauth.note(conn, {"id": None, "user_id": test_user.id, "name": "ChatGPT"}, f"Add an event: row-{i}-")
+            conn.commit()
+        assert "row-119-" in see(person) and "row-69-" not in see(person) and "Older" in see(person) and "Newer" not in see(person)
+        second, last = see(person, page=2), see(person, page=3)
+        assert "row-69-" in second and "Older" in second and "Newer" in second
+        assert "row-0-" in last and "Older" not in last
+        for odd in ("0", "-4", "x", "999999999"):
+            assert person.get("/ai-plugins", base_url=BASE, query_string={"page": odd}).status_code == 200
 
 
 # ---- Walls -----------------------------------------------------------------

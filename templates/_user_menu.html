@@ -57,3 +57,9 @@
     <span class="user-menu-label">Settings</span>
   </a>
 {% endif %}
+{% if current_user.role != 'intern' %}
+  <a href="{{ url_for('ai_plugins') }}" class="user-menu-item" role="menuitem">
+    <i class="fa-solid fa-plug" aria-hidden="true"></i>
+    <span class="user-menu-label">AI Plugins</span>
+  </a>
+{% endif %}

@@ -902,12 +902,19 @@ input, select, textarea {
     margin: 0;
 }
 .settings-card p { margin: 0; }
-.settings-card a.btn-secondary { display: inline-block; text-decoration: none; font-size: 13.333px; }
-.connected-app { border-top: 1px solid var(--input-border, #e6e8ef); padding-top: 12px; }
-.connected-app .settings-line { justify-content: space-between; align-items: center; }
-.connected-app summary { cursor: pointer; margin-top: 8px; }
-.connected-app td { padding: 4px 16px 4px 0; vertical-align: top; }
-.connected-app td:first-child { white-space: nowrap; }
+.home.ai-plugins { max-width: none; }
+@media (min-width: 641px) {
+    .home.ai-plugins { padding-inline: max(24px, 6vw); }
+}
+.settings-stack { display: grid; gap: 16px; align-items: start; }
+@media (min-width: 1700px) {
+    #panel-connections .settings-stack { grid-template-columns: 1fr 1.4fr; }
+}
+.log-short { white-space: nowrap; }
+.log-details { overflow-wrap: anywhere; }
+form[data-disconnect] { margin: 0; }
+.log-pages { display: flex; gap: 10px; }
+.log-pages a { text-decoration: none; font-size: 13.333px; }
 .connect-card { width: min(460px, calc(100vw - 24px)); margin: 12px 0; }
 .connect-card h1 { margin: 0; }
 .connect-card p { margin: 8px 0 18px; color: var(--muted); }
@@ -928,7 +935,6 @@ input, select, textarea {
 .connect-answer { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 @media (max-width: 640px) {
     .settings-line { flex-wrap: wrap; }
-    #assistant-address { flex-basis: 100%; }
 }
 .settings-card form {
     display: grid;
