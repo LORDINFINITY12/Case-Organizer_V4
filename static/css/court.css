@@ -103,7 +103,10 @@ button.ct-chain-text:hover b, .ct-open:hover b { text-decoration: underline; }
 .ct-chain b { font-weight: 600; }
 .ct-chain small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
 .ct-chain .ct-label { flex: none; margin: 0; }
-.ct-note { margin: 4px 0; max-height: 220px; overflow-y: auto; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ct-note { margin: 4px 0; max-height: 220px; overflow-y: auto; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.ct-note :is(h1, h2, h3, h4, h5, h6) { font-size: 15px; }
+.ct-note table { min-width: 0; }
+.ct-note :is(th, td) { font-size: 13px; text-align: left; overflow-wrap: break-word; }
 .is-files { table-layout: fixed; }
 .is-files th:nth-child(2) { width: 104px; }
 .is-files td:has(.ct-small) { padding-right: 0; text-align: right; }

@@ -387,7 +387,9 @@
   }
 
   function caseNote() {
-    return card('Case Note', button('View / Edit', 'fa-pen', openNote), S.note ? make('p', 'ct-note', S.note) : empty('Nothing written yet.'));
+    const note = make('div', 'ct-note note-markdown');
+    note.innerHTML = renderMarkdown(S.note);        // escapes what is written; the same as in the note window
+    return card('Case Note', button('View / Edit', 'fa-pen', openNote), S.note ? note : empty('Nothing written yet.'));
   }
 
   function brief() {

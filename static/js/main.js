@@ -261,10 +261,13 @@ function escapeHtml(value){
 }
 
 function normalizeNewlines(value){
+  // A <br> is a new line, except in a table: a row has to stay on one line.
   return String(value ?? '')
     .replace(/\r\n?/g, '\n')
-    .replace(/<\s*br\s*\/?\s*>/gi, '\n')
-    .replace(/<\s*\/\s*br\s*>/gi, '\n');
+    .replace(/<\s*\/?\s*br\s*\/?\s*>/gi, '<br>')
+    .split('\n')
+    .map((line) => (/^\s*\|/.test(line) ? line : line.replace(/<br>/g, '\n')))
+    .join('\n');
 }
 
 function isSafeMarkdownHref(rawHref){
@@ -294,6 +297,8 @@ function renderMarkdownInline(value){
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  html = html.replace(/(^|[\s([>*“‘"'—-])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+  html = html.replace(/(?:&lt;br&gt;\s*)+$/, '').replace(/&lt;br&gt;/g, '<br>');
   html = html.replace(/@@CODE(\d+)@@/g, (_m, idx) => codeTokens[Number(idx)] || '');
   return html;
 }
@@ -360,6 +365,8 @@ function renderMarkdownTable(lines, startIndex){
     const cellsRaw = splitMarkdownTableRow(trimmed);
     if (!cellsRaw.length) break;
     const cells = cellsRaw.slice(0, columnCount);
+    // a stray | in the last cell is part of what was written
+    if (cellsRaw.length > columnCount) cells[columnCount - 1] = cellsRaw.slice(columnCount - 1).join(' | ');
     while (cells.length < columnCount) cells.push('');
     bodyRows.push(cells);
     index += 1;
