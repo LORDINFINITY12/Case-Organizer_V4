@@ -1196,18 +1196,20 @@
     loadTimeline(y, m, c);
   });
 
-  /* Deep link: /calendar?year=2025&month=Jan&case=Foo%20v.%20Bar */
+  /* Deep links: /calendar?year=2025&month=Jan&case=Foo%20v.%20Bar and /calendar?date=2025-01-31 */
   const params = new URLSearchParams(location.search);
   const dlYear = params.get('year');
   const dlMonth = params.get('month');
   const dlCase = params.get('case');
+  const dlDate = /^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(params.get('date') || '') ? params.get('date') : null;
+  if (dlDate) { state.year = Number(dlDate.slice(0, 4)); state.month = Number(dlDate.slice(5, 7)) - 1; }
 
   loadMonth().then(async () => {
     if (dlYear && dlMonth && dlCase) {
       await timelinePicker.set(dlYear, dlMonth, dlCase);
       loadTimeline(dlYear, dlMonth, dlCase);
     } else {
-      selectDay(TODAY_ISO);
+      selectDay(dlDate || TODAY_ISO);
     }
   });
 })();

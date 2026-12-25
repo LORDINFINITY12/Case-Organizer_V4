@@ -5,7 +5,9 @@ reminds one person of, which nobody can answer.  Only its members can read a
 chat, admins included.  Someone added to a group reads it from then on.
 
 A message can carry links to a case, a hearing or a file.  They follow what
-they point to when it is renamed or moved (see services/files.py).
+they point to when it is renamed or moved (see services/files.py).  Files
+sent in the chat itself are in services/chat_files.py.  A message can answer
+another, and can be made a to-do: a deadline of a case, in the calendar.
 
 Every change to a message takes the next number of one counter, ``rev``, so a
 screen asks for "everything after 812" and misses nothing.
@@ -17,11 +19,13 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
-from services import files
-from services.court import tidy
+from services import calendar_events as cal
+from services import chat_files, files
+from services.court import is_date, tidy
 from services.db import SYSTEM_USER_EMAIL
 
 LONGEST = 10_000                # characters in one message
@@ -116,8 +120,12 @@ def chats(conn: sqlite3.Connection, me: Mapping[str, Any]) -> List[Dict[str, Any
 
 
 def _linked(conn: sqlite3.Connection, message_id: int) -> str:
+    """What a message without words is called."""
     row = conn.execute("SELECT label FROM chat_links WHERE message_id = ? ORDER BY id", (message_id,)).fetchone()
-    return row["label"] if row else ""
+    if row:
+        return row["label"]
+    return "".join({"voice": "Voice message", "picture": "Photo", "once": "Photo"}.get(f["kind"], f["name"])
+                   for f in chat_files.of(conn, [message_id]).get(message_id, [])[:1])
 
 
 def _group_people(conn: sqlite3.Connection, given: Any) -> List[int]:
@@ -229,11 +237,18 @@ def _body(value: Any) -> str:
 
 
 def send(conn: sqlite3.Connection, me: Mapping[str, Any], *, chat_id: Any = None, to: Any = None,
-         body: Any = "", links: Sequence[Mapping[str, Any]] = ()) -> Dict[str, Any]:
+         body: Any = "", links: Sequence[Mapping[str, Any]] = (), sent: Any = None, reply_to: Any = None,
+         once: Any = False) -> Dict[str, Any]:
     """Write in a chat, or to a person.  *links* have been checked by the caller:
-    each has "kind", "rel", "label", and "event_id" for a hearing."""
-    text = _body(body)
-    if not text and not links:
+    each has "kind", "rel", "label", and "event_id" for a hearing.  *sent* are
+    files taken in by chat_files.receive(); *reply_to* is a message of this chat;
+    with *once* the photos can be viewed one time."""
+    text, sent = _body(body), sent or []
+    if not isinstance(sent, list) or len(sent) > chat_files.MOST or not all(type(i) is int for i in sent):
+        raise ChatError(f"A message can have up to {chat_files.MOST} files.")
+    if type(once) is not bool:
+        raise ChatError("Say whether the photos can be viewed once.")
+    if not text and not links and not sent:
         raise ChatError("Write a message first.")
     if (chat_id is None) == (to is None) or (to is None and type(chat_id) is not int):
         raise ChatError("Choose who to write to.")
@@ -251,8 +266,13 @@ def send(conn: sqlite3.Connection, me: Mapping[str, Any], *, chat_id: Any = None
                 "SELECT 1 FROM chat_members m JOIN users u ON u.id = m.user_id WHERE m.chat_id = ? AND u.id != ? AND u.is_active = 1",
                 (chat_id, me["id"])).fetchone():
             raise ChatError("This person no longer has an account.")
+    if reply_to is not None and (type(reply_to) is not int or _seen(conn, me, reply_to)["chat_id"] != chat_id):
+        raise ChatError("That message is not in this chat.")
     message_id = _add(conn, chat_id, me["id"], text)
+    if reply_to is not None:
+        conn.execute("UPDATE chat_messages SET reply_to = ? WHERE id = ?", (reply_to, message_id))
     _link(conn, message_id, links)
+    chat_files.attach(conn, me, message_id, sent, once)
     mark_read(conn, me, chat_id, message_id)
     return {"chat": chat_id, "message": _shown(conn, me, "m.id = :id", {"id": message_id})[0]}
 
@@ -325,7 +345,8 @@ def _link(conn: sqlite3.Connection, message_id: int, links: Iterable[Mapping[str
                      [(message_id, k["kind"], k["rel"], k.get("event_id"), k["label"]) for k in links])
 
 
-def _own(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int) -> sqlite3.Row:
+def _seen(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int) -> sqlite3.Row:
+    """A message this person can read, that is still there."""
     row = conn.execute("SELECT m.*, c.kind chat_kind FROM chat_messages m JOIN chats c ON c.id = m.chat_id"
                        " JOIN chat_members me ON me.chat_id = m.chat_id AND me.user_id = ? AND m.id > me.from_id"
                        " WHERE m.id = ? AND m.kind = 'text' AND m.deleted = 0", (me["id"], message_id)).fetchone()
@@ -335,7 +356,7 @@ def _own(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int) -> sq
 
 
 def edit(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int, body: Any) -> Dict[str, Any]:
-    row = _own(conn, me, message_id)
+    row = _seen(conn, me, message_id)
     if row["user_id"] != me["id"]:
         raise ChatError("You can only change your own messages.", 403)
     text = _body(body)
@@ -343,18 +364,86 @@ def edit(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int, body:
         raise ChatError("Write a message first.")
     if text != row["body"]:
         conn.execute("UPDATE chat_messages SET body = ?, edited = 1, rev = ? WHERE id = ?", (text, _next_rev(conn), message_id))
+        _tell_answers(conn, message_id)
     return _shown(conn, me, "m.id = :id", {"id": message_id})[0]
 
 
-def delete(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int) -> None:
-    """The text goes for good; that something was there stays to be seen.
-    A reminder is the person's own to delete."""
-    row = _own(conn, me, message_id)
+def _tell_answers(conn: sqlite3.Connection, message_id: int) -> None:
+    """What answers a message shows it, so it changes with it."""
+    if conn.execute("SELECT 1 FROM chat_messages WHERE reply_to = ?", (message_id,)).fetchone():
+        conn.execute("UPDATE chat_messages SET rev = ? WHERE reply_to = ?", (_next_rev(conn), message_id))
+
+
+def delete(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int) -> List[str]:
+    """The text and files go for good; that something was there stays to be seen.
+    A reminder is the person's own to delete.  A to-do made from it stays in the
+    calendar.  Returns the files to erase once this is saved."""
+    row = _seen(conn, me, message_id)
     if row["user_id"] != me["id"] and row["chat_kind"] != "notices":
         raise ChatError("You can only delete your own messages.", 403)
     conn.execute("DELETE FROM chat_links WHERE message_id = ?", (message_id,))
     conn.execute("DELETE FROM user_messages WHERE id = ?", (row["mail_id"],))
-    conn.execute("UPDATE chat_messages SET body = '', deleted = 1, rev = ? WHERE id = ?", (_next_rev(conn), message_id))
+    conn.execute("UPDATE chat_messages SET body = '', deleted = 1, reply_to = NULL, todo_id = NULL, rev = ? WHERE id = ?",
+                 (_next_rev(conn), message_id))
+    _tell_answers(conn, message_id)
+    return chat_files.take_out(conn, message_id)
+
+
+def open_once(conn: sqlite3.Connection, root: Any, me: Mapping[str, Any], file_id: int) -> tuple:
+    """A photo to be viewed once; its sender sees that it was."""
+    found = chat_files.open_once(conn, root, me, file_id)
+    conn.execute("UPDATE chat_messages SET rev = ? WHERE id = (SELECT message_id FROM chat_files WHERE id = ?)", (_next_rev(conn), file_id))
+    return found
+
+
+# ---- To-dos ----------------------------------------------------------------
+
+def make_todo(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int, case: Sequence[str], what: Any, who: Any, due: Any) -> int:
+    """Put what a message asks for in the calendar, as a deadline of *case*
+    (checked by the caller).  *who* is a user's number, or None."""
+    if me["role"] == "intern":
+        raise ChatError("Interns cannot make to-dos.", 403)
+    row = _seen(conn, me, message_id)
+    if _todo(conn, row["todo_id"]):
+        raise ChatError("This message is already a to-do.", 409)
+    what, person = tidy(what), None
+    if not what:
+        raise ChatError("Write what has to be done.")
+    if not isinstance(due, str) or not is_date(due):
+        raise ChatError("Enter the date it has to be done by.")
+    if due < date.today().isoformat():
+        raise ChatError("That date has passed.")
+    if who is not None:
+        person = next((p for p in people(conn) if p["id"] == who and type(who) is int), None)
+        if person is None:
+            raise ChatError("That person does not have an account here.")
+    event_id = cal.create_event(
+        conn, event_type="deadline", case_year=case[0], case_month=case[1], case_name=case[2], event_date=due, title=what,
+        by_whom=person["name"] if person else None, created_by=me["id"],
+        assignee_ids=[person["id"]] if person and person["role"] != "intern" else [])      # as in the calendar
+    conn.execute("UPDATE chat_messages SET todo_id = ?, rev = ? WHERE id = ?", (event_id, _next_rev(conn), message_id))
+    return event_id
+
+
+def tick_todo(conn: sqlite3.Connection, me: Mapping[str, Any], message_id: int, done: Any) -> None:
+    if me["role"] == "intern":
+        raise ChatError("Interns cannot change the calendar.", 403)
+    if type(done) is not bool:
+        raise ChatError("Say whether it is done.")
+    row = _seen(conn, me, message_id)
+    if not _todo(conn, row["todo_id"]):
+        raise ChatError("That to-do is no longer there.", 404)
+    if done:
+        cal.mark_complete(conn, row["todo_id"], date.today().isoformat())
+    else:
+        cal.update_event(conn, row["todo_id"], {"status": "pending"})
+    conn.execute("UPDATE chat_messages SET rev = ? WHERE id = ?", (_next_rev(conn), message_id))
+
+
+def _todo(conn: sqlite3.Connection, event_id: Optional[int]) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT id, title what, by_whom who, event_date due, status = 'done' done, case_year year, case_month month,"
+                       " case_name \"case\" FROM case_events WHERE id = ? AND status != 'cancelled'", (event_id,)).fetchone()
+    return {**dict(row), "done": bool(row["done"])} if row else None
 
 
 def mark_read(conn: sqlite3.Connection, me: Mapping[str, Any], chat_id: int, upto: int) -> None:
@@ -375,9 +464,23 @@ def _shown(conn: sqlite3.Connection, me: Mapping[str, Any], where: str, given: M
     marks = ",".join("?" * len(rows))
     for k in conn.execute(f"SELECT * FROM chat_links WHERE message_id IN ({marks}) ORDER BY id", [r["id"] for r in rows]):
         links.setdefault(k["message_id"], []).append({"kind": k["kind"], "rel": k["rel"], "event_id": k["event_id"], "label": k["label"]})
+    sent = chat_files.of(conn, [r["id"] for r in rows], me)
     return [{"id": r["id"], "chat": r["chat_id"], "kind": r["kind"], "body": r["body"], "at": r["created_at"],
              "by": r["name"] or r["by_name"] or GONE, "by_id": r["user_id"], "mine": r["user_id"] == me["id"],
-             "edited": bool(r["edited"]), "deleted": bool(r["deleted"]), "links": links.get(r["id"], [])} for r in rows]
+             "edited": bool(r["edited"]), "deleted": bool(r["deleted"]), "links": links.get(r["id"], []),
+             "files": sent.get(r["id"], []), "reply": _quoted(conn, me, r), "todo": _todo(conn, r["todo_id"])} for r in rows]
+
+
+def _quoted(conn: sqlite3.Connection, me: Mapping[str, Any], message: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    """The message this one answers, as far as this person may read it."""
+    if not message["reply_to"]:
+        return None
+    r = conn.execute(f"SELECT m.*, {_NAME} name FROM chat_messages m {_MINE} LEFT JOIN users u ON u.id = m.user_id WHERE m.id = :id",
+                     {"me": me["id"], "id": message["reply_to"]}).fetchone()
+    if r is None:                       # from before they were in the group
+        return {"id": None, "by": "", "text": "An earlier message"}
+    return {"id": r["id"], "by": "You" if r["user_id"] == me["id"] else r["name"] or r["by_name"] or GONE,
+            "text": "Message deleted" if r["deleted"] else r["body"][:200] or _linked(conn, r["id"])}
 
 
 def messages(conn: sqlite3.Connection, me: Mapping[str, Any], chat_id: int, *, before: Optional[int] = None,
@@ -411,7 +514,8 @@ def search(conn: sqlite3.Connection, me: Mapping[str, Any], text: str, limit: in
     for i, word in enumerate(words):
         given[f"w{i}"] = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
         where.append(f"(m.body LIKE :w{i} ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_links k"
-                     f" WHERE k.message_id = m.id AND k.label || ' ' || k.rel LIKE :w{i} ESCAPE '\\'))")
+                     f" WHERE k.message_id = m.id AND k.label || ' ' || k.rel LIKE :w{i} ESCAPE '\\')"
+                     f" OR EXISTS (SELECT 1 FROM chat_files f WHERE f.message_id = m.id AND f.once = 0 AND f.name LIKE :w{i} ESCAPE '\\'))")
     return _shown(conn, me, " AND ".join(where), given, limit)[::-1]
 
 

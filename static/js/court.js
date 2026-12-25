@@ -240,32 +240,27 @@ window.Court = (function () {
       () => keep(c, 'applications', { id: app?.id, ...typed(grid), filed_on: on.get() }), { ready: [on], remove });
   }
 
-  function linkForm(c, link, remove) {
-    const grid = newGrid();
-    const court = courtBox(link?.court);
-    const no = field('case_no', 'Case No.', { value: link?.case_no || '', placeholder: 'Bail Appln. 90/2026' });
-    const on = dateBox(link?.decided_on);
-    const box = Object.assign(el('input'), { type: 'text', autocomplete: 'off', placeholder: 'Search your cases, or leave empty', value: link?.link_name || '' });
+  /** A box that finds one of our cases.  get() is the case, null when it is empty. */
+  function caseBox(chosen = null, { not = null, hint = 'Search your cases', onPick = null } = {}) {
+    const box = Object.assign(el('input'), { type: 'text', autocomplete: 'off', placeholder: hint, value: chosen?.case || '' });
     const list = make('div', 'search-dropdown-panel');
-    const wrap = make('div', 'search-dropdown');
-    wrap.append(box, list);
-    let ours = link?.link_name ? { year: link.link_year, month: link.link_month, case: link.link_name } : null;
-    let own = ours && { court: link.court, case_no: link.case_no };        // what our case itself says
+    const node = make('div', 'search-dropdown');
+    node.append(box, list);
     let asked = 0;
-    async function pick(found) {
-      ours = found;
+    const same = (a, b) => a.case === b.case && a.year === b.year && a.month === b.month;
+    function pick(found) {
+      chosen = found;
       box.value = found.case;
       list.classList.remove('open');
-      own = (await load(`/api/case?${query(found)}`)).court;
-      court.setVal(own.court);
-      no.querySelector('input').value = own.case_no;
+      onPick?.(found);
     }
     box.addEventListener('input', async () => {
       const mine = ++asked;
-      ours = null;
-      const found = box.value.trim().length > 1 ? (await load(`/api/cases/search?q=${encodeURIComponent(box.value.trim())}`)).cases : [];
+      chosen = null;
+      const typedIn = box.value.trim();
+      const found = typedIn.length > 1 ? (await load(`/api/cases/search?q=${encodeURIComponent(typedIn)}`)).cases : [];
       if (mine !== asked) return;
-      list.replaceChildren(...found.filter((f) => f.case !== c.case || f.year !== c.year || f.month !== c.month).slice(0, 8).map((f) => {
+      list.replaceChildren(...found.filter((f) => !not || !same(f, not)).slice(0, 8).map((f) => {
         const o = make('div', 'sd-option', `${f.case}, ${f.month} ${f.year}`);
         o.addEventListener('mousedown', (e) => { e.preventDefault(); pick(f); });
         return o;
@@ -273,13 +268,37 @@ window.Court = (function () {
       list.classList.toggle('open', Boolean(list.children.length));
     });
     box.addEventListener('blur', () => setTimeout(() => list.classList.remove('open'), 150));
-    grid.append(field('', 'Our Case', wrap, true), field('court', 'Court', court.wrapper), no,
+    return {
+      node,
+      get() {
+        if (box.value.trim() && !chosen) throw new Error('Choose the case from the list, or leave that box empty.');
+        return chosen;
+      },
+    };
+  }
+
+  function linkForm(c, link, remove) {
+    const grid = newGrid();
+    const court = courtBox(link?.court);
+    const no = field('case_no', 'Case No.', { value: link?.case_no || '', placeholder: 'Bail Appln. 90/2026' });
+    const on = dateBox(link?.decided_on);
+    let own = link?.link_name ? { court: link.court, case_no: link.case_no } : null;        // what our case itself says
+    const ours = caseBox(link?.link_name ? { year: link.link_year, month: link.link_month, case: link.link_name } : null, {
+      not: c,
+      hint: 'Search your cases, or leave empty',
+      onPick: async (found) => {
+        own = (await load(`/api/case?${query(found)}`)).court;
+        court.setVal(own.court);
+        no.querySelector('input').value = own.case_no;
+      },
+    });
+    grid.append(field('', 'Our Case', ours.node, true), field('court', 'Court', court.wrapper), no,
       field('result', 'Result', { value: link?.result || '', placeholder: 'Dismissed' }), field('', 'Decided On', on.node));
     return formDialog(link ? 'Edit Earlier Case' : 'Link Earlier Case', grid, () => {
-      if (box.value.trim() && !ours) throw new Error('Choose the case from the list, or leave that box empty.');
+      const picked = ours.get();
       const values = { ...typed(grid), court: court.input.value.trim(), decided_on: on.get() };
-      if (ours) ['court', 'case_no'].forEach((k) => { if (values[k] === own?.[k]) values[k] = ''; });     // follows that case
-      return keep(c, 'links', { id: link?.id, ...values, link_year: ours?.year || '', link_month: ours?.month || '', link_name: ours?.case || '' });
+      if (picked) ['court', 'case_no'].forEach((k) => { if (values[k] === own?.[k]) values[k] = ''; });     // follows that case
+      return keep(c, 'links', { id: link?.id, ...values, link_year: picked?.year || '', link_month: picked?.month || '', link_name: picked?.case || '' });
     }, { ready: [on], remove });
   }
 
@@ -420,5 +439,6 @@ window.Court = (function () {
   }
 
   return { COURT, STAGES, make, icon, isIso, button, benchList, benchLine, send, load, day, listed, query, pageUrl,
+    field, dateBox, caseBox, formDialog, newGrid,
     courtForm, partyForm, stageForm, applicationForm, linkForm, hearingForm, afterForm };
 }());

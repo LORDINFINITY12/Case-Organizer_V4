@@ -33,8 +33,8 @@ from services import calendar_events as cal
 from services import court
 from services import invoices as inv
 
-BIN, VERSIONS = ".bin", ".versions"
-RESERVED = frozenset({BIN, VERSIONS})
+BIN, VERSIONS, CHAT = ".bin", ".versions", ".chat"
+RESERVED = frozenset({BIN, VERSIONS, CHAT})
 STAGING = "staging"
 
 # The folders every case type can hold, as offered by Manage Case.

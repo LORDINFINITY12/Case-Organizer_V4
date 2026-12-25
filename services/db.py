@@ -15,7 +15,7 @@ from services.settings import settings_manager
 
 
 # Global schema version for the application database.
-_SCHEMA_VERSION = 15
+_SCHEMA_VERSION = 16
 _UPGRADING = threading.Lock()           # one at a time: pages and the scheduler open it together
 
 # Reserved internal account used as the sender of automated notifications
@@ -112,6 +112,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if current_version < 15:
         _migrate_to_v15(conn)
         current_version = 15
+
+    if current_version < 16:
+        _migrate_to_v16(conn)
+        current_version = 16
 
     if current_version != _SCHEMA_VERSION:
         # Placeholder for future migrations.
@@ -1064,6 +1068,49 @@ def _migrate_to_v15(conn: sqlite3.Connection) -> None:
     bring_in_mail(conn)
     conn.execute(
         "INSERT INTO app_meta(key, value) VALUES('schema_version', '15') "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    )
+
+
+def _migrate_to_v16(conn: sqlite3.Connection) -> None:
+    """Answers, files and to-dos in the chat (see services/chat_files.py)."""
+    have = {r["name"] for r in conn.execute("PRAGMA table_info(chat_messages)")}
+    for column in ("reply_to", "todo_id"):      # another message; an event in the calendar
+        if column not in have:
+            conn.execute(f"ALTER TABLE chat_messages ADD COLUMN {column} INTEGER")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_messages_reply ON chat_messages(reply_to)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_files (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            token       TEXT NOT NULL UNIQUE,
+            user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            message_id  INTEGER REFERENCES chat_messages(id) ON DELETE CASCADE,
+            name        TEXT NOT NULL,
+            size        INTEGER NOT NULL,
+            width       INTEGER,
+            height      INTEGER,
+            seconds     INTEGER,
+            place       INTEGER NOT NULL DEFAULT 0,
+            once        INTEGER NOT NULL DEFAULT 0,
+            gone        INTEGER NOT NULL DEFAULT 0,
+            created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_files_message ON chat_files(message_id)")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_opened (
+            file_id    INTEGER NOT NULL REFERENCES chat_files(id) ON DELETE CASCADE,
+            user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            opened_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (file_id, user_id)
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO app_meta(key, value) VALUES('schema_version', '16') "
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
     )
 

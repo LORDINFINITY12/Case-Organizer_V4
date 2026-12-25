@@ -80,7 +80,7 @@ from services import reports
 from services import reminders as rem
 from services.digest import send_daily_digest
 from services.rate_limit import is_rate_limited, record_success
-from services import chat
+from services import chat, chat_files
 from services.chat import ChatError
 
 log = logging.getLogger(__name__)  # module-level logger shared by all routes
@@ -208,8 +208,12 @@ if UPLOAD_SPOOL_DIR.exists():
 
 class CaseOrganizerRequest(Request):
     # Keep request-body size unlimited at Flask/Werkzeug layer.
-    # If uploads fail due to size, it is typically proxy/storage bound.
-    max_content_length = None
+    # If uploads fail due to size, it is typically proxy/storage bound.  A file
+    # sent in the chat is the exception, refused before it is read.
+    @property
+    def max_content_length(self):
+        return chat_files.LARGEST + 1024 * 1024 if self.path == "/api/chat/upload" else None
+
     max_form_memory_size = None
 
 
@@ -648,6 +652,8 @@ def _handle_not_found(exc):
 
 @app.errorhandler(RequestEntityTooLarge)
 def _handle_request_entity_too_large(_: RequestEntityTooLarge):
+    if request.path == "/api/chat/upload":
+        return jsonify({"ok": False, "msg": chat_files.too_big()}), 413
     if _wants_json_response():
         return jsonify({"ok": False, "msg": "Uploaded file is too large for the current server limit."}), 413
     return "Uploaded file is too large for the current server limit.", 413
@@ -1053,6 +1059,10 @@ _INTERN_ALLOWED_ENDPOINTS = {
     "api_chat_message",
     "api_chat_read",
     "api_chat_group",
+    "api_chat_upload",
+    "api_chat_file",
+    "api_chat_picture",
+    "api_chat_open_once",
     "bento_tools",
     "api_session_keepalive",
     "logout",
@@ -5277,7 +5287,8 @@ def _chat_api(view):
     def wrapped(*args, **kw):
         conn = get_app_db()
         try:
-            return jsonify({"ok": True, **view(conn, *args, **kw)})
+            found = view(conn, *args, **kw)
+            return jsonify({"ok": True, **found}) if isinstance(found, dict) else found
         except (ChatError, FilesError, court.CourtError) as exc:
             conn.rollback()
             return jsonify({"ok": False, "msg": str(exc)}), getattr(exc, "status", 400)
@@ -5317,7 +5328,7 @@ def _chat_email(conn, chat_id: int, message_id: int) -> None:
 @app.get("/chat")
 @require_login
 def chat_page():
-    return render_template("chat.html")
+    return render_template("chat.html", largest_file=chat_files.LARGEST)
 
 
 @app.get("/messages")
@@ -5375,10 +5386,12 @@ def api_chat_messages(conn, chat_id: int):
 @app.post("/api/chat/send")
 @_chat_api
 def api_chat_send(conn):
-    """Write in a "chat", or "to" a person.  "links": [{"kind": "case" | "file", "rel"} | {"kind": "hearing", "event_id"}]"""
+    """Write in a "chat", or "to" a person.  "files" are numbers from /api/chat/upload,
+    "reply_to" is a message of the same chat; "once" for photos to be viewed one time.  "links": [{"kind": "case" | "file", "rel"} | {"kind": "hearing", "event_id"}]"""
     data, me = _case_body(), g.current_user
     links = chat.check_links(conn, FS_ROOT, me, data.get("links"))
-    sent = chat.send(conn, me, chat_id=data.get("chat"), to=data.get("to"), body=data.get("body"), links=links)
+    sent = chat.send(conn, me, chat_id=data.get("chat"), to=data.get("to"), body=data.get("body"), links=links,
+                     sent=data.get("files"), reply_to=data.get("reply_to"), once=data.get("once", False))
     conn.commit()
     chat.with_links(conn, FS_ROOT, [sent["message"]])
     _chat_email(conn, sent["chat"], sent["message"]["id"])
@@ -5389,12 +5402,80 @@ def api_chat_send(conn):
 @_chat_api
 def api_chat_message(conn, message_id: int):
     if request.method == "DELETE":
-        chat.delete(conn, g.current_user, message_id)
+        gone = chat.delete(conn, g.current_user, message_id)
         conn.commit()
+        chat_files.erase(FS_ROOT, gone)
         return {}
     changed = chat.edit(conn, g.current_user, message_id, _case_body().get("body"))
     conn.commit()
     return {"message": chat.with_links(conn, FS_ROOT, [changed])[0]}
+
+
+@app.post("/api/chat/upload")
+@_chat_api
+def api_chat_upload(conn):
+    """Take in one file for a message that is being written; "seconds" for a voice message."""
+    sent = request.files.getlist("file")
+    if len(sent) != 1:
+        raise FilesError("Send one file at a time.")
+    seconds = request.form.get("seconds", type=int)
+    found = chat_files.receive(conn, FS_ROOT, g.current_user, sent[0].save, sent[0].filename or "",
+                               None if seconds is None else min(max(seconds, 0), 36000))
+    conn.commit()
+    return {"file": found}
+
+
+@app.route("/api/chat/file/<int:file_id>", methods=["GET", "DELETE"])
+@_chat_api
+def api_chat_file(conn, file_id: int):
+    """Open a file of a message, or take one out of a message not yet sent."""
+    if request.method == "DELETE":
+        gone = chat_files.drop(conn, g.current_user, file_id)
+        conn.commit()
+        chat_files.erase(FS_ROOT, gone)
+        return {}
+    row = chat_files.find(conn, g.current_user, file_id)
+    path = chat_files.place(FS_ROOT, row["token"])
+    if not path.is_file():
+        raise FilesError("That file is no longer there.", 404)
+    return _files_send(path, row["name"])
+
+
+@app.post("/api/chat/file/<int:file_id>/open")
+@_chat_api
+def api_chat_open_once(conn, file_id: int):
+    """A photo to be viewed once: this one time, and no copy kept by the browser."""
+    data, name, gone = chat.open_once(conn, FS_ROOT, g.current_user, file_id)
+    conn.commit()
+    chat_files.erase(FS_ROOT, gone)
+    resp = send_file(BytesIO(data), download_name=name)
+    resp.headers["Cache-Control"] = "no-store, private"
+    return resp
+
+
+@app.get("/api/chat/file/<int:file_id>/picture")
+@_chat_api
+def api_chat_picture(conn, file_id: int):
+    """A photo made small for the chat."""
+    row = chat_files.find(conn, g.current_user, file_id)
+    path = chat_files.place(FS_ROOT, row["token"])
+    small = row["width"] and path.is_file() and _get_or_create_thumbnail(path, path.parent, row["token"], "image", width=640)
+    if not small:
+        raise FilesError("No picture for this file.", 404)
+    return _files_send(small, "picture.png")
+
+
+@app.route("/api/chat/message/<int:message_id>/todo", methods=["POST", "PUT"])
+@_chat_api
+def api_chat_todo(conn, message_id: int):
+    """Make a message a to-do of a case: "what", "who" (a user) and "due"; or (PUT) tick it: "done"."""
+    data, me = _case_body(), g.current_user
+    if request.method == "PUT":
+        chat.tick_todo(conn, me, message_id, data.get("done"))
+    else:
+        chat.make_todo(conn, me, message_id, _case_from(data), data.get("what"), data.get("who"), data.get("due"))
+    conn.commit()
+    return {}
 
 
 @app.post("/api/chat/<int:chat_id>/read")
@@ -5423,6 +5504,8 @@ def api_chat_group(conn, chat_id: int):
     """Change the name and people of a group, or (DELETE) leave it."""
     if request.method == "DELETE":
         chat.leave(conn, g.current_user, chat_id)
+        conn.commit()
+        chat_files.sweep(conn, FS_ROOT, now=True)       # the last one out takes the files along
     else:
         data = _case_body()
         chat.edit_group(conn, g.current_user, chat_id, data.get("name"), data.get("people"))
@@ -5937,12 +6020,12 @@ def _render_pdf_first_page_png(pdf_path: Path, dest: Path, width: int = _THUMB_W
 def _render_image_thumbnail(img_path: Path, dest: Path, width: int = _THUMB_WIDTH) -> bool:
     """Resize a raster image down to *width* px and save as PNG at *dest*."""
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return False
     try:
         with Image.open(img_path) as im:
-            im = im.convert("RGB")
+            im = ImageOps.exif_transpose(im).convert("RGB")          # a phone held sideways
             if im.width > width:
                 ratio = width / float(im.width)
                 height = max(1, int(im.height * ratio))
@@ -8916,6 +8999,7 @@ def admin_settings():
                 try:
                     invalidate_user_sessions(target_id)
                     delete_user(target_id)
+                    chat_files.sweep(get_app_db(), FS_ROOT, now=True)
                     flash(f"User {target_user['email']} deleted.", "success")
                 except Exception as exc:
                     flash(f"Failed to delete user: {exc}", "error")

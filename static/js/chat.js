@@ -13,6 +13,9 @@
   const TOUCH = window.matchMedia('(pointer: coarse)').matches;
   const ASK_EVERY = 3000;
   const ASK_HIDDEN = 30000;
+  const LARGEST = Number(page.dataset.largest);
+  const MOST_FILES = 10;
+  const LONGEST_VOICE = 600;                    // seconds
 
   const S = {
     chats: [], people: [], ready: false,
@@ -21,7 +24,7 @@
     msgs: new Map(), more: false, rev: 0,
     fresh: null,                // the first message not read when it was opened
     mark: null,                 // a message arrived at from the search
-    links: [], editing: null, opened: 0,
+    links: [], files: [], once: false, reply: null, editing: null, opened: 0,
   };
   const drafts = new Map();
 
@@ -88,6 +91,153 @@
       });
     }
     return line;
+  }
+
+  // ---- files, photos and voice --------------------------------------------------
+  const sentUrl = (f, download) => `/api/chat/file/${f.id}${download ? '?download=1' : ''}`;
+  const weight = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  const minutes = (n) => `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, '0')}`;
+  const openSent = (f, opener) => openDocViewer({ src: sentUrl(f), name: f.name, downloadHref: sentUrl(f, true), opener });
+
+  let sounding = null;                          // one at a time
+  /** Play, a line to move along, and how long it is. */
+  function player(f) {
+    const box = make('div', 'ch-player');
+    const b = make('button', 'ch-round');
+    b.type = 'button';
+    const line = Object.assign(el('input'), { type: 'range', min: 0, max: 1000, value: 0 });
+    line.setAttribute('aria-label', 'Position');
+    const time = make('small', '', f.seconds ? minutes(f.seconds) : '');
+    let sound = null;
+    const long = () => (sound && Number.isFinite(sound.duration) ? sound.duration : f.seconds || 0);
+    const show = () => {
+      const on = Boolean(sound && !sound.paused);
+      b.innerHTML = icon(on ? 'fa-pause' : 'fa-play');
+      b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    };
+    function ready() {
+      if (sound) return;
+      sound = new Audio(sentUrl(f));
+      ['play', 'pause'].forEach((e) => sound.addEventListener(e, show));
+      sound.addEventListener('ended', () => { sound.currentTime = 0; });
+      sound.addEventListener('timeupdate', () => {
+        line.value = long() ? (sound.currentTime / long()) * 1000 : 0;
+        time.textContent = minutes(sound.currentTime || long());
+      });
+      sound.addEventListener('error', () => { time.textContent = 'Cannot be played here'; });
+    }
+    b.addEventListener('click', () => {
+      ready();
+      if (!sound.paused) { sound.pause(); return; }
+      if (sounding && sounding !== sound) sounding.pause();
+      sounding = sound;
+      sound.play().catch(() => {});
+    });
+    line.addEventListener('input', () => { ready(); if (long()) sound.currentTime = (line.value / 1000) * long(); });
+    show();
+    box.append(b, line, time);
+    return box;
+  }
+
+  /** How wide a photo is shown; its message is made as wide. */
+  const wide = (f) => Math.max(230, Math.round(f.width * Math.min(1, 330 / f.width, 400 / f.height)));
+
+  /** A photo to be viewed once: a line to press, then the whole screen, then never again. */
+  function oncePhoto(f, m) {
+    const over = f.opened || f.gone || m.mine;
+    const b = make(over ? 'div' : 'button', `ch-link ch-once${over && !(m.mine && !f.gone) ? ' is-over' : ''}`);
+    const says = m.mine
+      ? (f.seen >= f.to && f.seen ? 'Viewed' : f.gone ? 'Not viewed in time' : f.to > 1 ? `Viewed by ${f.seen} of ${f.to}` : 'Can be viewed once')
+      : f.opened ? 'Viewed' : f.gone ? 'No longer there' : 'Can be viewed once';
+    const text = make('span');
+    text.append(make('b', '', 'Photo'), make('small', '', says));
+    b.append(make('span', 'ch-one', '1'), text);
+    if (over) return b;
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      try {
+        const r = await fetch(`/api/chat/file/${f.id}/open`, { method: 'POST', headers: { 'X-CSRF-Token': _csrfToken() } });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).msg || 'The photo could not be opened.');
+        viewOnce(URL.createObjectURL(await r.blob()));
+      } catch (err) { wrong(err.message); b.disabled = false; }
+      ask();
+    });
+    return b;
+  }
+  function viewOnce(src) {
+    const cover = make('div', 'ch-viewer');
+    cover.setAttribute('role', 'dialog');
+    cover.setAttribute('aria-modal', 'true');
+    cover.setAttribute('aria-label', 'Photo');
+    const img = Object.assign(el('img'), { src, alt: 'Photo', draggable: false });
+    const x = make('button', 'ch-round', '✕');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Close');
+    const shut = () => {
+      cover.remove();
+      URL.revokeObjectURL(src);
+      document.removeEventListener('keydown', keys, true);
+      document.removeEventListener('visibilitychange', hidden);
+      if (!TOUCH) box.focus({ preventScroll: true });
+    };
+    const keys = (e) => { e.stopPropagation(); if (e.key === 'Escape') shut(); else if (e.key === 'Tab') e.preventDefault(); };
+    const hidden = () => { if (document.hidden) shut(); };              // not left open on an unattended screen
+    x.addEventListener('click', shut);
+    cover.addEventListener('contextmenu', (e) => e.preventDefault());
+    document.addEventListener('keydown', keys, true);
+    document.addEventListener('visibilitychange', hidden);
+    cover.append(make('p', '', 'This photo cannot be opened again after you close it.'), x, img);
+    document.body.append(cover);
+    x.focus();
+  }
+
+  function sentFile(f) {
+    if (f.kind === 'voice') return player(f);
+    if (f.kind === 'picture') {
+      const a = Object.assign(make('a', 'ch-picture'), { href: sentUrl(f), title: f.name });
+      a.style.aspectRatio = `${f.width} / ${f.height}`;
+      a.append(Object.assign(el('img'), { src: `/api/chat/file/${f.id}/picture`, alt: f.name }));
+      a.addEventListener('click', (e) => { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); openSent(f, a); } });
+      return a;
+    }
+    const a = Object.assign(make('a', 'ch-link'), { href: sentUrl(f) });
+    const text = make('span');
+    text.append(make('b', '', f.name), make('small', '', weight(f.size)));
+    a.innerHTML = icon({ film: 'fa-film', sound: 'fa-music' }[f.kind] || fileIcon(f.name));
+    a.append(text);
+    a.addEventListener('click', (e) => { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) { e.preventDefault(); openSent(f, a); } });
+    if (f.kind !== 'sound') return a;
+    const both = make('div');
+    both.append(a, player(f));
+    return both;
+  }
+
+  /** A small list of things to do, beside *by*. */
+  function menu(by, items) {
+    document.querySelector('.ch-menu')?.remove();
+    const m = make('div', 'case-action-menu ch-menu');
+    m.setAttribute('role', 'menu');
+    const shut = () => { m.remove(); document.removeEventListener('pointerdown', away, true); document.removeEventListener('keydown', esc, true); };
+    const away = (e) => { if (!m.contains(e.target)) shut(); };
+    const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); shut(); by.focus(); } };
+    items.forEach(([label, name, onClick, danger]) => {
+      const b = make('button', danger ? 'danger' : '');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.innerHTML = icon(name);
+      b.append(label);
+      b.addEventListener('click', () => { shut(); onClick(); });
+      m.append(b);
+    });
+    document.body.append(m);
+    const r = by.getBoundingClientRect();
+    m.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - m.offsetWidth - 8))}px`;
+    m.style.top = `${r.bottom + m.offsetHeight + 8 > window.innerHeight ? Math.max(8, r.top - m.offsetHeight - 6) : r.bottom + 6}px`;
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc, true);
+    m.querySelector('button').focus();
   }
 
   // ---- faces and ticks -----------------------------------------------------------
@@ -176,7 +326,7 @@
     if (typed && hits.length) {
       out.push(make('h2', '', 'Messages'), ...hits.map((m) => row({
         picture: chatOf(m.chat) ? faceOf(chatOf(m.chat)) : face({ id: m.by_id, name: m.by }), name: chatOf(m.chat)?.name || m.by, at: shortWhen(when(m.at)), found: true,
-        under: `${m.mine ? 'You' : m.by}: ${around(m.body, words) || m.links.map((k) => k.label).join(', ')}`,
+        under: `${m.mine ? 'You' : m.by}: ${around(m.body, words) || [...m.links.map((k) => k.label), ...m.files.map((f) => f.name)].join(', ')}`,
         onClick: () => openChat({ chat: m.chat, message: m.id }),
       })));
     }
@@ -252,7 +402,10 @@
     const box = make('div', 'ch-bubble');
     const at = when(m.at);
     if (many && first) box.append(make('b', `ch-who is-${Math.abs(m.by_id || 0) % COLOURS}`, m.by));
-    box.append(...m.links.map(linkLine));
+    if (m.reply) box.append(quote(m.reply));
+    box.append(...m.files.map((f) => (f.kind === 'once' ? oncePhoto(f, m) : sentFile(f))), ...m.links.map(linkLine));
+    const photos = m.files.filter((f) => f.kind === 'picture');
+    if (photos.length) box.style.width = `${Math.max(...photos.map(wide)) + 13}px`;
     if (m.deleted) box.append(make('span', 'ch-text is-gone', 'Message deleted'));
     else if (m.body) {
       const text = make('span', 'ch-text');
@@ -263,8 +416,17 @@
     under.title = `${dayName(at)}, ${clock(at)}`;
     if (m.mine && !m.deleted && c) under.append(ticks(c, m.id));
     box.append(under);
+    if (m.todo) box.append(todoLine(m));
     line.append(box);
-    if (!m.deleted && (m.mine || c?.kind === 'notices')) {
+    const can = m.deleted ? [] : [
+      ...(!INTERN && !m.todo && c?.kind !== 'notices' ? [['Make To-Do', 'fa-list-check', () => todoWindow(m)]] : []),
+      ...(!INTERN && m.files.some((f) => f.kind !== 'once') ? [['Save in Case', 'fa-folder-plus', () => saveInCase(m.files.filter((f) => f.kind !== 'once'))]] : []),
+      ...(m.mine && m.files[0]?.kind !== 'voice' ? [['Edit', 'fa-pen', () => startEdit(m)]] : []),
+      ...(m.mine || c?.kind === 'notices' ? [['Delete', 'fa-trash', () => remove(m), true]] : []),
+    ];
+    const reply = !m.deleted && c?.can_write ? [['Reply', 'fa-reply', () => startReply(m)]] : [];
+    if (TOUCH) onTap(box, [...reply, ...can]);
+    else if (reply.length || can.length) {
       const tools = make('div', 'ch-tools');
       const tool = (label, name, onClick) => {
         const b = make('button', 'ch-round');
@@ -272,18 +434,84 @@
         b.title = label;
         b.setAttribute('aria-label', label);
         b.innerHTML = icon(name);
-        b.addEventListener('click', onClick);
-        return b;
+        b.addEventListener('click', () => onClick(b));
+        tools.append(b);
       };
-      if (m.mine) tools.append(tool('Edit', 'fa-pen', () => startEdit(m)));
-      tools.append(tool('Delete', 'fa-trash', () => remove(m)));
+      reply.forEach((r) => tool(...r));
+      if (can.length) tool('More', 'fa-ellipsis-vertical', (b) => menu(b, can));
       line.append(tools);
-      if (TOUCH) line.tabIndex = 0;             // a tap brings out the buttons
     }
     return line;
   }
 
+  /** On a phone: a tap on a message, or a long press on what a tap would open, asks what to do with it. */
+  function onTap(bubble, items) {
+    if (!items.length) return;
+    const inside = (e) => e.target.closest('a, button, input');
+    let held = null;
+    let asked = false;
+    const letGo = () => { clearTimeout(held); held = null; };
+    bubble.addEventListener('pointerdown', (e) => {
+      asked = false;
+      if (inside(e) && !e.target.closest('input')) held = setTimeout(() => { asked = true; menu(bubble, items); }, 500);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => bubble.addEventListener(t, letGo));
+    bubble.addEventListener('contextmenu', (e) => { if (inside(e)) e.preventDefault(); });
+    bubble.addEventListener('click', (e) => {
+      if (asked) { e.preventDefault(); e.stopPropagation(); asked = false; return; }
+      if (!inside(e) && !String(window.getSelection())) menu(bubble, items);
+    }, true);
+  }
+
+  /** What a message answers.  Clicking goes there. */
+  function quote(q) {
+    const b = make(q.id ? 'button' : 'div', 'ch-quote');
+    if (q.by) b.append(make('b', '', q.by));
+    b.append(make('span', '', q.text));
+    if (q.id) {
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        const there = log.querySelector(`[data-id="${q.id}"]`);
+        if (!there) { openChat({ chat: S.chat, message: q.id }); return; }
+        there.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        there.classList.add('is-found');
+        setTimeout(() => there.classList.remove('is-found'), 1800);
+      });
+    }
+    return b;
+  }
+
+  function todoLine(m) {
+    const t = m.todo;
+    const box = make('div', `ch-todo${t.done ? ' is-done' : ''}`);
+    const tick = make(INTERN ? 'span' : 'button', 'ch-tick');
+    tick.innerHTML = icon('fa-check');
+    if (!INTERN) {
+      tick.type = 'button';
+      tick.title = t.done ? 'Not Done Yet' : 'Mark Done';
+      tick.setAttribute('aria-label', tick.title);
+      tick.addEventListener('click', async () => {
+        tick.disabled = true;
+        try { await send(`/api/chat/message/${m.id}/todo`, { done: !t.done }, 'PUT'); await ask(); } catch (err) { wrong(err.message); tick.disabled = false; }
+      });
+    }
+    const text = make(INTERN ? 'span' : 'a', 'ch-todo-text');
+    if (!INTERN) text.href = `/calendar?date=${t.due}`;
+    text.append(make('b', '', t.what), make('small', '', [t.who, `by ${Court.day(t.due)}`].filter(Boolean).join(', ')), make('small', '', t.case));
+    box.append(tick, text);
+    return box;
+  }
+
   let drawn = '';
+  /** What has not changed is not made again, or a voice message would stop playing. */
+  let kept = new Map();
+  let days = new Map();
+  /** Put *nodes* in *into*, not touching those already in their place. */
+  function fill(into, nodes) {
+    const stay = new Set(nodes);
+    [...into.children].forEach((n) => { if (!stay.has(n)) n.remove(); });
+    nodes.forEach((n, i) => { if (into.children[i] !== n) into.insertBefore(n, into.children[i] || null); });
+  }
   function drawMessages() {
     const all = [...S.msgs.values()].sort((a, b) => a.id - b.id);
     const reads = chatOf(S.chat)?.people.map((p) => [p.name, p.active, p.read]);
@@ -291,6 +519,9 @@
     if (now === drawn) return;
     drawn = now;
     const out = [];
+    const fresh = new Map();
+    const freshDays = new Map();
+    let today = null;                           // the messages of one day, under its date
     if (S.more) {
       const b = make('button', 'btn-ghost ct-small ch-more', 'Show Earlier Messages');
       b.type = 'button';
@@ -300,11 +531,25 @@
     const newDay = (m, o) => !o || midnight(when(o.at)) !== midnight(when(m.at));
     const apart = (m, o) => newDay(m, o) || m.id === S.fresh || o.kind !== m.kind || o.by_id !== m.by_id || when(m.at) - when(o.at) > 300000;
     all.forEach((m, i) => {
-      if (newDay(m, all[i - 1])) out.push(make('p', 'ch-day', dayName(when(m.at))));
-      if (m.id === S.fresh) out.push(make('p', 'ch-day is-new', 'New Messages'));
-      out.push(said(m, apart(m, all[i - 1]), !all[i + 1] || apart(all[i + 1], m)));
+      if (newDay(m, all[i - 1])) {
+        const id = midnight(when(m.at));
+        today = { box: days.get(id) || make('div'), nodes: [make('p', 'ch-day', dayName(when(m.at)))] };
+        freshDays.set(id, today.box);
+        out.push(today);
+      }
+      if (m.id === S.fresh) today.nodes.push(make('p', 'ch-day is-new', 'New Messages'));
+      const first = apart(m, all[i - 1]);
+      const last = !all[i + 1] || apart(all[i + 1], m);
+      const same = JSON.stringify([m, first, last, m.id === S.mark, m.mine && reads]);
+      const old = kept.get(m.id);
+      const node = old?.same === same ? old.node : said(m, first, last);
+      fresh.set(m.id, { same, node });
+      today.nodes.push(node);
     });
-    log.replaceChildren(...out);
+    kept = fresh;
+    days = freshDays;
+    fill(log, out.map((o) => o.box || o));
+    out.forEach((o) => { if (o.box) fill(o.box, o.nodes); });
   }
 
   async function earlier(b) {
@@ -333,15 +578,18 @@
     box.style.height = `${Math.min(box.scrollHeight + 2, 180)}px`;
     box.style.overflowY = box.scrollHeight > 180 ? 'auto' : 'hidden';
   }
-  function setDraft({ text = '', links = [] } = {}) {
+  function setDraft({ text = '', links = [], files = [], once = false, reply = null } = {}) {
     box.value = text;
-    S.links = links;
+    Object.assign(S, { links, files, once, reply });
+    drawReply();
     drawChosen();
     fit();
   }
   function keepDraft() {
     if (!key() || S.editing) return;
-    if (box.value.trim() || S.links.length) drafts.set(key(), { text: box.value, links: S.links }); else drafts.delete(key());
+    if (box.value.trim() || S.links.length || S.files.length || S.reply) {
+      drafts.set(key(), { text: box.value, links: S.links, files: S.files, once: S.once, reply: S.reply });
+    } else drafts.delete(key());
   }
 
   /** Open a chat, or a person not written to before; nothing closes it. */
@@ -349,8 +597,13 @@
     if (to) chat = S.chats.find((c) => c.kind === 'direct' && c.people.some((p) => p.id === to))?.id || null;
     if (chat && !chatOf(chat)) chat = null;
     if (chat || !S.people.some((p) => p.id === to)) to = null;
+    stopVoice();
     stopEdit();
     keepDraft();
+    S.sending = false;
+    sounding?.pause();
+    kept = new Map();
+    days = new Map();
     const mine = ++S.opened;
     const c = chatOf(chat);
     Object.assign(S, { chat, to, msgs: new Map(), more: false, mark: message, fresh: null });
@@ -446,24 +699,116 @@
 
   // ---- writing -------------------------------------------------------------------
   function drawChosen() {
-    $id('chat-chosen').replaceChildren(...S.links.map((k) => {
-      const line = make('div', 'ch-link');
-      const drop = make('button', 'icon-btn', '✕');
-      drop.type = 'button';
-      drop.setAttribute('aria-label', `Do not link ${k.label}`);
-      drop.addEventListener('click', () => { S.links = S.links.filter((o) => o !== k); drawChosen(); });
-      line.append(linkInside(k), drop);
-      return line;
-    }));
+    const chip = (inside, name, drop, state = '') => {
+      const box = make('div', `ch-link${state}`);
+      const x = make('button', 'icon-btn', '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', `Take out ${name}`);
+      x.addEventListener('click', drop);
+      box.append(inside, x);
+      return box;
+    };
+    $id('chat-chosen').replaceChildren(
+      ...S.files.map((f) => {
+        const inside = document.createDocumentFragment();
+        if (f.preview) inside.append(Object.assign(make('img', 'ch-tiny'), { src: f.preview, alt: '' }));
+        else inside.append(...Object.assign(el('span'), { innerHTML: icon(fileIcon(f.name)) }).childNodes);
+        const text = make('span');
+        f.says = make('small', '', f.wrong || (f.done ? weight(f.size) : 'Sending…'));
+        text.append(make('b', '', f.name), f.says);
+        inside.append(text);
+        return chip(inside, f.name, () => dropFile(f), f.wrong ? ' is-wrong' : '');
+      }),
+      ...S.links.map((k) => chip(linkInside(k), k.label, () => { S.links = S.links.filter((o) => o !== k); drawChosen(); })),
+    );
+    const photos = S.files.filter((f) => f.preview && !f.wrong).length;
+    if (!photos) S.once = false;
+    const one = $id('chat-once');
+    one.hidden = !photos;
+    one.setAttribute('aria-pressed', S.once);
+    $id('chat-once-text').textContent = S.once ? `${photos > 1 ? 'Each photo' : 'The photo'} can be viewed once, then it is erased` : 'View Once';
+    drawButton();
+  }
+
+  /** Take files along: each goes up at once and is only seen when the message is sent. */
+  function addFiles(files) {
+    if (!files.length || S.editing || $id('chat-write').hidden || !key()) return;
+    wrong('');
+    for (const file of files) {
+      const name = file.name || 'Picture.png';
+      const why = !isCaseFile(name) ? `“${name}” cannot be sent. This kind of file is not accepted.`
+        : file.size > LARGEST ? `“${name}” is over ${weight(LARGEST).replace('.0', '')}. Put it in the case on the Files page, and link it here.`
+          : !file.size ? `“${name}” is empty.`
+            : S.files.length >= MOST_FILES ? `A message can have up to ${MOST_FILES} files.` : '';
+      if (why) { wrong(why); continue; }
+      const f = { name, size: file.size, done: null, wrong: '', stop: new AbortController() };
+      if (/\.(png|jpe?g|gif|webp)$/i.test(name)) f.preview = URL.createObjectURL(file);
+      S.files = [...S.files, f];
+      upload(file, f).then(() => { drawChosen(); if (S.sending) sendNow(); });
+    }
+    drawChosen();
+    if (!TOUCH) box.focus();
+  }
+  async function upload(file, f, seconds = null) {
+    const data = new FormData();
+    data.append('file', file, f.name);
+    if (seconds !== null) data.append('seconds', seconds);
+    const r = await uploadWithProgress('/api/chat/upload', data, (part) => {
+      if (f.says?.isConnected && !f.done) f.says.textContent = part < 1 ? `${Math.round(part * 100)}%` : 'Checking…';
+    }, f.stop?.signal);
+    if (r.ok && r.data?.ok) f.done = r.data.file;
+    else f.wrong = r.data?.msg || 'This could not be sent. Take it out and try again.';
+  }
+  $id('chat-once').addEventListener('click', () => { S.once = !S.once; drawChosen(); if (!TOUCH) box.focus(); });
+  function dropFile(f) {
+    f.stop.abort();
+    if (f.done) send(`/api/chat/file/${f.done.id}`, undefined, 'DELETE').catch(() => {});
+    if (f.preview) URL.revokeObjectURL(f.preview);
+    S.files = S.files.filter((o) => o !== f);
+    drawChosen();
+  }
+
+  function drawReply() {
+    const at = $id('chat-replying');
+    at.hidden = !S.reply;
+    if (!S.reply) { at.replaceChildren(); return; }
+    const m = S.reply;
+    const text = make('div', 'ch-quote');
+    text.append(make('b', '', m.mine ? 'You' : m.by),
+      make('span', '', m.body || m.links[0]?.label || { voice: 'Voice message', picture: 'Photo', once: 'Photo' }[m.files[0]?.kind] || m.files[0]?.name || ''));
+    const x = make('button', 'ch-round', '✕');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Do not reply to this');
+    x.addEventListener('click', () => { S.reply = null; drawReply(); });
+    at.replaceChildren(text, x);
+  }
+  function startReply(m) {
+    stopEdit();
+    S.reply = m;
+    drawReply();
+    box.focus();
   }
 
   let line = Promise.resolve();                 // one after the other, so they arrive in order
   function sendNow() {
     const text = box.value.trim();
     if (S.editing) return saveEdit(text);
-    if (!text && !S.links.length) return undefined;
-    const from = { chat: S.chat, to: S.to, key: key(), links: S.links, text: box.value, opened: S.opened };
+    if (!text && !S.links.length && !S.files.length) return undefined;
+    S.sending = false;
+    if (S.files.some((f) => f.wrong)) { wrong('Take out the file that could not be sent.'); return undefined; }
+    if (S.files.some((f) => !f.done)) {         // goes by itself when the last file is up
+      S.sending = true;
+      wrong('');
+      drawButton();
+      return undefined;
+    }
+    const from = { text: box.value, links: S.links, files: S.files, once: S.once, reply: S.reply };
     setDraft();
+    return post(text, from);
+  }
+
+  function post(text, draft) {
+    const from = { chat: S.chat, to: S.to, key: key(), opened: S.opened };
     drafts.delete(from.key);
     wrong('');
     line = line.then(async () => {
@@ -472,7 +817,10 @@
         const chat = from.chat || S.chats.find((c) => c.kind === 'direct' && c.people.some((p) => p.id === from.to))?.id;
         const got = await send('/api/chat/send', {
           ...(chat ? { chat } : { to: from.to }), body: text,
-          links: from.links.map(({ kind, rel, event_id }) => ({ kind, rel, event_id })),
+          links: draft.links.map(({ kind, rel, event_id }) => ({ kind, rel, event_id })),
+          files: draft.files.map((f) => f.done.id),
+          ...(draft.once && draft.files.some((f) => f.done.kind === 'picture') ? { once: true } : {}),
+          ...(draft.reply ? { reply_to: draft.reply.id } : {}),
         });
         if (!from.chat && !chatOf(got.chat)) {
           S.chats = (await load('/api/chat/updates')).chats;
@@ -491,27 +839,38 @@
         ask();
       } catch (err) {                           // what was typed is never lost
         if (key() === from.key) {
-          setDraft({ text: [from.text, box.value].filter((t) => t.trim()).join('\n'), links: [...from.links, ...S.links] });
+          setDraft({ text: [draft.text, box.value].filter((t) => t.trim()).join('\n'), links: [...draft.links, ...S.links], files: [...draft.files, ...S.files], once: draft.once || S.once, reply: draft.reply || S.reply });
           wrong(`Not sent. ${err.message}`);
-        } else drafts.set(from.key, { text: from.text, links: from.links });
+        } else drafts.set(from.key, draft);
       }
     });
     return line;
   }
-  $id('chat-write').addEventListener('submit', (e) => { e.preventDefault(); sendNow(); });
-  box.addEventListener('input', fit);
+  $id('chat-write').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (does === 'Record a Voice Message') startVoice(); else sendNow();
+  });
+  box.addEventListener('input', () => { fit(); drawButton(); });
   box.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && S.editing) stopEdit();
+    if (e.key === 'Escape') { if (S.editing) stopEdit(); else if (S.reply) { S.reply = null; drawReply(); } }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || TOUCH) return;
     e.preventDefault();
     sendNow();
   });
 
-  function sendButton(label, name) {
+  /** The round button: send, save, or, when there is nothing to send, the microphone. */
+  const VOICE = [['audio/webm;codecs=opus', 'webm'], ['audio/mp4', 'm4a'], ['audio/ogg;codecs=opus', 'ogg']]
+    .find(([type]) => navigator.mediaDevices?.getUserMedia && window.MediaRecorder?.isTypeSupported(type));
+  let does = '';
+  function drawButton() {
+    const empty = !box.value.trim() && !S.links.length && !S.files.length;
+    const now = S.editing ? 'Save' : S.sending ? 'Sending' : empty && VOICE ? 'Record a Voice Message' : 'Send';
+    if (now === does) return;
+    does = now;
     const b = $id('chat-send');
-    b.innerHTML = icon(name);
-    b.title = label;
-    b.setAttribute('aria-label', label);
+    b.innerHTML = icon({ Save: 'fa-check', Send: 'fa-paper-plane', Sending: 'fa-spinner fa-spin' }[now] || 'fa-microphone');
+    b.title = now;
+    b.setAttribute('aria-label', now);
   }
   function startEdit(m) {
     stopEdit();
@@ -519,8 +878,8 @@
     S.editing = m;
     setDraft({ text: m.body });
     $id('chat-editing').hidden = false;
-    sendButton('Save', 'fa-check');
-    if ($id('chat-link')) $id('chat-link').hidden = true;
+    drawButton();
+    $id('chat-attach').hidden = true;
     box.focus();
     box.setSelectionRange(m.body.length, m.body.length);
   }
@@ -528,8 +887,7 @@
     if (!S.editing) return;
     S.editing = null;
     $id('chat-editing').hidden = true;
-    sendButton('Send', 'fa-paper-plane');
-    if ($id('chat-link')) $id('chat-link').hidden = false;
+    $id('chat-attach').hidden = false;
     wrong('');
     setDraft(drafts.get(key()));
   }
@@ -653,7 +1011,7 @@
   $id('chat-back').addEventListener('click', () => openChat({}));
 
   /** Choose a case, then the case itself, one of its hearings or a file. */
-  $id('chat-link')?.addEventListener('click', async () => {
+  async function linkWindow() {
     const body = make('div', 'ch-pick');
     const list = make('div', 'ch-pick-list');
     let turn = 0;
@@ -707,7 +1065,146 @@
     if (!S.links.some((k) => k.kind === got.kind && k.rel === got.rel && k.event_id === got.event_id)) S.links = [...S.links, got];
     drawChosen();
     box.focus();
+  }
+
+  const picker = $id('chat-file');
+  picker.accept = CASE_FILE_ACCEPT;
+  picker.addEventListener('change', () => { addFiles([...picker.files]); picker.value = ''; });
+  $id('chat-attach').addEventListener('click', (e) => {
+    if (INTERN) { picker.click(); return; }
+    menu(e.currentTarget, [['File or Photo', 'fa-file-arrow-up', () => picker.click()], ['Case, Hearing or Case File', 'fa-link', linkWindow]]);
   });
+  box.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(files);
+  });
+  const open = $id('chat-open');
+  const carries = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  ['dragenter', 'dragover'].forEach((t) => window.addEventListener(t, (e) => {
+    if (!carries(e)) return;
+    e.preventDefault();                         // dropped beside it, the browser would leave the page
+    const here = open.contains(e.target) && !S.editing && !$id('chat-write').hidden;
+    e.dataTransfer.dropEffect = here ? 'copy' : 'none';
+    open.classList.toggle('is-dropping', here);
+  }));
+  window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) open.classList.remove('is-dropping'); });
+  window.addEventListener('drop', (e) => {
+    if (!carries(e)) return;
+    e.preventDefault();
+    const here = open.classList.contains('is-dropping');
+    open.classList.remove('is-dropping');
+    if (here) addFiles([...e.dataTransfer.files]);
+  });
+
+  // ---- voice messages --------------------------------------------------------------
+  let voice = null;
+  async function startVoice() {
+    if (voice) return;
+    const mine = { parts: [], began: 0 };
+    voice = mine;
+    wrong('');
+    try {
+      mine.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      voice = null;
+      wrong(err.name === 'NotFoundError' ? 'No microphone was found.' : 'The microphone is blocked. Allow it for this site in the browser, then try again.');
+      return;
+    }
+    if (voice !== mine) { mine.stream.getTracks().forEach((t) => t.stop()); return; }       // another chat was opened
+    mine.recorder = new MediaRecorder(mine.stream, { mimeType: VOICE[0] });
+    mine.recorder.addEventListener('dataavailable', (e) => mine.parts.push(e.data));
+    mine.recorder.start();
+    mine.began = Date.now();
+    $id('chat-row').hidden = true;
+    $id('chat-recording').hidden = false;
+    const show = () => {
+      const n = (Date.now() - mine.began) / 1000;
+      $id('chat-voice-time').textContent = minutes(n);
+      if (n >= LONGEST_VOICE) sendVoice();
+    };
+    show();
+    mine.timer = setInterval(show, 250);
+    $id('chat-voice-send').focus();
+  }
+  /** Stop recording; resolves with the recording, or null when nothing was. */
+  function stopVoice() {
+    const v = voice;
+    voice = null;
+    if (!v?.recorder) return Promise.resolve(null);
+    clearInterval(v.timer);
+    $id('chat-row').hidden = false;
+    $id('chat-recording').hidden = true;
+    return new Promise((resolve) => {
+      v.recorder.addEventListener('stop', () => {
+        v.stream.getTracks().forEach((t) => t.stop());
+        resolve({ file: new Blob(v.parts, { type: VOICE[0].split(';')[0] }), seconds: Math.max(1, Math.round((Date.now() - v.began) / 1000)) });
+      });
+      v.recorder.stop();
+    });
+  }
+  async function sendVoice() {
+    const reply = S.reply;
+    const where = key();
+    const got = await stopVoice();
+    if (!got) return;
+    const f = { name: `Voice message.${VOICE[1]}`, size: got.file.size };
+    $id('chat-send').disabled = true;
+    await upload(got.file, f, got.seconds);
+    $id('chat-send').disabled = false;
+    if (f.wrong) { wrong(f.wrong); return; }
+    if (key() !== where) return;                // left meanwhile: not sent to somebody else
+    S.reply = null;
+    drawReply();
+    post('', { text: '', links: [], files: [f], reply });
+  }
+  $id('chat-voice-drop').addEventListener('click', () => { stopVoice(); box.focus(); });
+  $id('chat-voice-send').addEventListener('click', sendVoice);
+
+  // ---- a message as a to-do --------------------------------------------------------
+  function todoWindow(m) {
+    const grid = Court.newGrid();
+    const c = chatOf(S.chat);
+    // The case it is about is most likely the last one that was linked.
+    const near = [...S.msgs.values()].filter((o) => o.id <= m.id).sort((a, b) => b.id - a.id)
+      .map((o) => o.todo || o.links.find((k) => !k.gone)).find(Boolean);
+    const inCase = Court.caseBox(near ? { year: near.year, month: near.month, case: near.case } : null);
+    const due = Court.dateBox('');
+    const who = el('select');
+    const everyone = [{ id: ME, name: 'Me' }, ...S.people];
+    who.append(new Option('Nobody in particular', ''), ...everyone.map((p) => new Option(everyone.filter((o) => o.name === p.name).length > 1 ? `${p.name}, ${p.email}` : p.name, p.id)));
+    who.value = m.mine ? (c?.kind === 'direct' ? c.people[0]?.id || '' : '') : ME;
+    const what = Court.field('what', 'What Has To Be Done', { value: m.body.replace(/\s+/g, ' ').trim().slice(0, 300), maxLength: 300 }, true);
+    grid.append(what, Court.field('', 'Case', inCase.node, true), Court.field('', 'By Whom', who), Court.field('', 'By When', due.node));
+    return Court.formDialog('Make To-Do', grid, async () => {
+      const picked = inCase.get();
+      if (!picked) throw new Error('Choose the case.');
+      await send(`/api/chat/message/${m.id}/todo`, {
+        what: what.querySelector('input').value, who: Number(who.value) || null, due: due.get(), year: picked.year, month: picked.month, case: picked.case,
+      });
+      ask();
+    }, { ready: [due] });
+  }
+
+  // ---- a file kept in the case too --------------------------------------------------
+  const formModal = $id('files-form');
+  const closeForm = () => { formModal.hidden = true; $id('form-host').innerHTML = ''; };
+  $id('files-form-close').addEventListener('click', closeForm);
+  /** The Manage Case form, as everywhere else, with the files already in it. */
+  async function saveInCase(files) {
+    let got;
+    try {
+      got = await Promise.all(files.map(async (f) => {
+        const r = await fetch(sentUrl(f));
+        if (!r.ok) throw new Error('That file could not be opened.');
+        return new File([await r.blob()], f.name);
+      }));
+    } catch (err) { wrong(err.message); return; }
+    $id('files-form-title').textContent = 'Save in Case';
+    formModal.hidden = false;
+    manageCaseForm({ files: got, onUploaded: ({ count }) => { closeForm(); showClientFlash(count ? 'Saved in the case.' : 'Nothing was saved.', count ? 'success' : 'info'); } });
+  }
 
   // ---- phones: the keyboard takes its room from the page, not from what is typed ----
   const view = window.visualViewport;

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import os
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -327,3 +330,318 @@ class TestDisplayName:
         assert chat.name_of(db, asha.id) == "asha@example.com"
         page("<script>alert(1)</script>")
         assert "<script>alert(1)" not in client.get("/account").text
+
+
+# ---- Answers, files and to-dos ---------------------------------------------
+
+def say(*args, **more):
+    return chat.send(*args, **more)["message"]
+
+
+PDF = b"%PDF-1.4 order"
+
+
+def photo(size=(1200, 800), turned=False):
+    from PIL import Image
+
+    out = io.BytesIO()
+    exif = Image.Exif()
+    if turned:
+        exif[274] = 6
+    Image.new("RGB", size, "teal").save(out, "JPEG", exif=exif)
+    return out.getvalue()
+
+
+def up(client, name="Order.pdf", data=PDF, **more):
+    return client.post("/api/chat/upload", data={"file": (io.BytesIO(data), name), **more}, headers=CSRF,
+                       content_type="multipart/form-data")
+
+
+def post(client, **data):
+    return client.post("/api/chat/send", json=data, headers=CSRF)
+
+
+def stored(root):
+    area = root / ".chat"
+    return sorted(p.name for p in area.iterdir()) if area.is_dir() else []
+
+
+@pytest.fixture
+def two(app, root, asha, ravi):
+    return signed_in(app, asha), signed_in(app, ravi)
+
+
+class TestAnswers:
+    def test_a_message_answers_another(self, db, asha, ravi):
+        first = say(db, asha, to=ravi.id, body="Shall I file it?")
+        chat.send(db, ravi, chat_id=first["chat"], body="Yes", reply_to=first["id"])
+        got = chat.messages(db, asha, first["chat"])["messages"][-1]
+        assert got["reply"] == {"id": first["id"], "by": "You", "text": "Shall I file it?"}
+
+    def test_only_in_the_same_chat(self, db, asha, ravi, meera):
+        first = say(db, asha, to=ravi.id, body="Private")
+        with pytest.raises(ChatError):
+            chat.send(db, asha, to=meera.id, body="x", reply_to=first["id"])
+        with pytest.raises(ChatError):
+            chat.send(db, meera, to=asha.id, body="x", reply_to=first["id"])
+
+    def test_the_answer_forgets_a_deleted_message(self, db, asha, ravi):
+        first = say(db, asha, to=ravi.id, body="Secret words")
+        chat.send(db, ravi, chat_id=first["chat"], body="Yes", reply_to=first["id"])
+        rev = chat.rev(db)
+        chat.delete(db, asha, first["id"])
+        got = chat.messages(db, ravi, first["chat"])["messages"][-1]
+        assert got["reply"]["text"] == "Message deleted"
+        assert any(m["id"] == got["id"] for m in chat.changes(db, ravi, first["chat"], rev))
+
+    def test_someone_added_later_does_not_read_what_was_answered(self, db, asha, ravi, meera):
+        group = chat.new_group(db, asha, "Team", [ravi.id])
+        first = say(db, asha, chat_id=group, body="Before Meera")
+        chat.edit_group(db, asha, group, "Team", [ravi.id, meera.id])
+        chat.send(db, ravi, chat_id=group, body="Noted", reply_to=first["id"])
+        got = chat.messages(db, meera, group)["messages"][-1]
+        assert got["reply"] == {"id": None, "by": "", "text": "An earlier message"}
+
+
+class TestFiles:
+    def test_sent_and_opened_by_those_in_the_chat_only(self, app, root, two, ravi):
+        a, r = two
+        f = up(a).get_json()["file"]
+        url = f"/api/chat/file/{f['id']}"
+        assert a.get(url).data == PDF and r.get(url).status_code == 404       # not sent yet
+        assert post(a, to=ravi.id, files=[f["id"]]).status_code == 200
+        assert r.get(url).data == PDF
+        admin = signed_in(app, _user("boss@example.com", role="admin"))
+        assert admin.get(url).status_code == 404
+        assert app.test_client().get(url).status_code in (302, 401)
+
+    def test_kept_hidden_under_a_random_name(self, root, two, ravi):
+        a, r = two
+        post(a, to=ravi.id, files=[up(a).get_json()["file"]["id"]])
+        [name] = stored(root)
+        assert len(name) == 32 and (root / ".chat" / name).stat().st_mode & 0o077 == 0
+        for url in (f"/static-serve?path={root}/.chat/{name}", f"/api/files/thumb?rel=.chat/{name}",
+                    f"/api/files/open?rel=.chat/{name}", f"/api/files/list?rel=.chat", "/api/dir-tree?path=.chat"):
+            got = a.get(url)
+            assert PDF not in got.data and name.encode() not in got.data, url
+        assert b".chat" not in a.get("/api/dir-tree").data
+        assert ".chat" not in (a.get("/api/years").get_data(as_text=True))
+
+    @pytest.mark.parametrize("name,data", [("a.exe", b"MZ"), ("a.html", b"<html>"), ("a.svg", b"<svg>"), ("a.pdf", b"<html>"),
+                                           ("a.html.txt", b"x"), ("a.zip", b"PK\x03\x04"), ("photo.jpg", PDF), ("", PDF), ("a", PDF)])
+    def test_refused(self, root, two, name, data):
+        assert up(two[0], name, data).status_code in (400, 415)
+        assert stored(root) == []
+
+    def test_too_big(self, root, two, monkeypatch):
+        from services import chat_files
+
+        monkeypatch.setattr(chat_files, "LARGEST", 1000)
+        assert up(two[0], data=PDF + b"x" * 2000).status_code == 413
+        monkeypatch.setattr(chat_files, "LARGEST", -1024 * 1024 + 500)        # stopped before it is read
+        got = up(two[0], data=PDF + b"x" * 2000)
+        assert got.status_code == 413 and "Files page" in got.get_json()["msg"]
+        assert stored(root) == []
+
+    def test_a_name_cannot_lead_out(self, root, two):
+        got = up(two[0], "../../2026/evil.pdf").get_json()["file"]
+        assert "/" not in got["name"]
+        assert not list(root.rglob("evil.pdf"))
+
+    def test_somebody_elses_file_cannot_be_sent(self, root, two, asha, ravi):
+        a, r = two
+        f = up(a).get_json()["file"]["id"]
+        assert post(r, to=asha.id, files=[f]).status_code == 404
+        assert post(a, to=ravi.id, files=[f]).status_code == 200
+        assert post(a, to=ravi.id, files=[f]).status_code == 404              # nor sent twice
+        assert post(a, to=ravi.id, files=["x"]).status_code == 400
+        assert post(a, to=ravi.id, files=list(range(11))).status_code == 400
+
+    def test_deleting_the_message_erases_the_file(self, root, two, ravi):
+        a, r = two
+        f = up(a, "Photo.jpg", photo()).get_json()["file"]["id"]
+        sent = post(a, to=ravi.id, files=[f]).get_json()["message"]
+        assert r.get(f"/api/chat/file/{f}/picture").status_code == 200
+        assert len(stored(root)) == 2
+        assert r.delete(f"/api/chat/message/{sent['id']}", headers=CSRF).status_code == 403
+        assert a.delete(f"/api/chat/message/{sent['id']}", headers=CSRF).status_code == 200
+        assert stored(root) == [] and r.get(f"/api/chat/file/{f}").status_code == 404
+
+    def test_taken_out_before_sending(self, root, two):
+        a, r = two
+        f = up(a).get_json()["file"]["id"]
+        assert r.delete(f"/api/chat/file/{f}", headers=CSRF).status_code == 404
+        assert a.delete(f"/api/chat/file/{f}", headers=CSRF).status_code == 200
+        assert stored(root) == []
+
+    def test_photos_are_kept_as_they_were_and_shown_the_right_way_up(self, root, two):
+        from PIL import Image
+
+        data = photo((1200, 800), turned=True)
+        f = up(two[0], "Photo.jpg", data).get_json()["file"]
+        assert (f["kind"], f["width"], f["height"]) == ("picture", 800, 1200)
+        assert two[0].get(f"/api/chat/file/{f['id']}").data == data
+        small = Image.open(io.BytesIO(two[0].get(f"/api/chat/file/{f['id']}/picture").data))
+        assert small.size == (640, 960)
+
+    def test_voice(self, root, two, ravi):
+        a, _ = two
+        f = up(a, "Voice message.webm", b"\x1A\x45\xDF\xA3 sound", seconds="7").get_json()["file"]
+        assert (f["kind"], f["seconds"]) == ("voice", 7)
+        post(a, to=ravi.id, files=[f["id"]])
+        assert a.get("/api/chat/updates").get_json()["chats"][0]["last"]["text"].endswith("Voice message")
+
+    def test_left_overs_are_swept(self, db, root, two, ravi):
+        from services import chat_files
+
+        a, _ = two
+        up(a)
+        kept = up(a).get_json()["file"]["id"]
+        post(a, to=ravi.id, files=[kept])
+        db.execute("UPDATE chat_files SET created_at = datetime('now', '-2 day')")
+        db.commit()
+        for p in (root / ".chat").iterdir():
+            os.utime(p, (1, 1))
+        chat_files.sweep(db, root, now=True)
+        assert len(stored(root)) == 1 and a.get(f"/api/chat/file/{kept}").status_code == 200
+
+    def test_the_last_one_out_takes_the_files_along(self, db, root, two, asha, ravi):
+        a, r = two
+        group = chat.new_group(db, asha, "Team", [ravi.id])
+        db.commit()
+        post(a, chat=group, files=[up(a).get_json()["file"]["id"]])
+        for p in (root / ".chat").iterdir():
+            os.utime(p, (1, 1))
+        for c in (a, r):
+            assert len(stored(root)) == 1
+            assert c.delete(f"/api/chat/groups/{group}", headers=CSRF).status_code == 200
+        assert stored(root) == []
+
+    def test_found_by_name(self, root, two, ravi):
+        a, _ = two
+        post(a, to=ravi.id, files=[up(a, "Vakalatnama signed.pdf").get_json()["file"]["id"]])
+        assert "Vakalatnama signed.pdf" in a.get("/api/chat/search?q=vakalatnama").get_data(as_text=True)
+
+    def test_interns_send_files_too(self, app, root, asha, meera):
+        m = signed_in(app, meera)
+        f = up(m, "Photo.jpg", photo()).get_json()["file"]["id"]
+        assert post(m, to=asha.id, files=[f]).status_code == 200
+        assert m.get(f"/api/chat/file/{f}/picture").status_code == 200
+
+
+class TestViewOnce:
+    def give(self, client, **where):
+        f = up(client, "Photo.jpg", photo()).get_json()["file"]["id"]
+        return f, post(client, files=[f], once=True, **where).get_json()["message"]
+
+    def look(self, client, f):
+        return client.post(f"/api/chat/file/{f}/open", headers=CSRF)
+
+    def test_one_time_and_then_erased(self, app, root, two, ravi):
+        a, r = two
+        f, sent = self.give(a, to=ravi.id)
+        assert sent["files"] == [{"id": f, "name": "Photo", "kind": "once", "seen": 0, "to": 1, "gone": False}]
+        for c in (a, r):                # no other way to it, for either
+            for url in (f"/api/chat/file/{f}", f"/api/chat/file/{f}/picture", f"/api/chat/file/{f}?download=1"):
+                assert c.get(url).status_code == 404
+        assert self.look(a, f).status_code == 404
+        assert self.look(signed_in(app, _user("boss@example.com", role="admin")), f).status_code == 404
+        assert len(stored(root)) == 1
+        got = self.look(r, f)
+        assert got.data == photo() and "no-store" in got.headers["Cache-Control"]
+        assert self.look(r, f).status_code == 410
+        assert stored(root) == []
+        assert a.get(f"/api/chat/{sent['chat']}/messages").get_json()["messages"][-1]["files"][0]["seen"] == 1
+        assert r.get(f"/api/chat/{sent['chat']}/messages").get_json()["messages"][-1]["files"][0]["opened"] is True
+
+    def test_each_of_a_group_once(self, app, db, root, two, asha, ravi, meera):
+        a, r = two
+        m = signed_in(app, meera)
+        group = chat.new_group(db, asha, "Team", [ravi.id, meera.id])
+        db.commit()
+        f, sent = self.give(a, chat=group)
+        assert self.look(r, f).status_code == 200 and len(stored(root)) == 1
+        assert self.look(r, f).status_code == 410
+        assert self.look(m, f).status_code == 200 and stored(root) == []
+
+    def test_only_photos(self, root, two, ravi):
+        a, _ = two
+        f = up(a).get_json()["file"]["id"]
+        assert post(a, to=ravi.id, files=[f], once=True).status_code == 400
+        assert post(a, to=ravi.id, body="x", once="yes").status_code == 400
+        assert post(a, to=ravi.id, files=[f]).status_code == 200
+
+    def test_deleted_or_never_opened(self, db, root, two, ravi):
+        from services import chat_files
+
+        a, r = two
+        f, sent = self.give(a, to=ravi.id)
+        a.delete(f"/api/chat/message/{sent['id']}", headers=CSRF)
+        assert self.look(r, f).status_code == 404 and stored(root) == []
+        f, _ = self.give(a, to=ravi.id)
+        db.execute("UPDATE chat_files SET created_at = datetime('now', '-15 day')")
+        db.commit()
+        for p in (root / ".chat").iterdir():
+            os.utime(p, (1, 1))
+        chat_files.sweep(db, root, now=True)
+        assert stored(root) == [] and self.look(r, f).status_code == 410
+
+    def test_not_found_by_its_name(self, root, two, ravi):
+        a, _ = two
+        f = up(a, "Aadhaar card.jpg", photo()).get_json()["file"]["id"]
+        post(a, to=ravi.id, files=[f], once=True)
+        assert "Aadhaar" not in a.get("/api/chat/search?q=aadhaar").get_data(as_text=True)
+
+
+class TestToDos:
+    CASE = {"year": "2026", "month": "Dec", "case": "Asha v. State"}
+
+    def make(self, client, message, **more):
+        due = (date.today() + timedelta(days=3)).isoformat()
+        return client.post(f"/api/chat/message/{message}/todo", headers=CSRF,
+                           json={**self.CASE, "what": "File the process fee", "who": None, "due": due, **more})
+
+    @pytest.fixture
+    def message(self, db, two, asha, ravi):
+        found = say(db, asha, to=ravi.id, body="File the process fee by Saturday")
+        db.commit()
+        return found
+
+    def test_becomes_a_deadline_of_the_case(self, db, two, ravi, message):
+        a, r = two
+        assert self.make(a, message["id"], who=ravi.id).status_code == 200
+        row = db.execute("SELECT * FROM case_events").fetchone()
+        assert (row["event_type"], row["title"], row["by_whom"], row["case_name"]) == ("deadline", "File the process fee", "Ravi Kumar", "Asha v. State")
+        assert db.execute("SELECT user_id FROM event_assignees").fetchone()["user_id"] == ravi.id
+        todo = r.get(f"/api/chat/{message['chat']}/messages").get_json()["messages"][-1]["todo"]
+        assert (todo["who"], todo["done"]) == ("Ravi Kumar", False)
+        assert self.make(r, message["id"]).status_code == 409
+
+    def test_ticked_and_unticked(self, db, two, message):
+        a, r = two
+        self.make(a, message["id"])
+        for done in (True, False, True):
+            assert r.put(f"/api/chat/message/{message['id']}/todo", json={"done": done}, headers=CSRF).status_code == 200
+            assert a.get(f"/api/chat/{message['chat']}/messages").get_json()["messages"][-1]["todo"]["done"] is done
+        assert r.put(f"/api/chat/message/{message['id']}/todo", json={"done": "yes"}, headers=CSRF).status_code == 400
+
+    @pytest.mark.parametrize("wrong", [{"what": " "}, {"due": "2020-01-01"}, {"due": "soon"}, {"due": None}, {"who": 999}, {"who": "1"},
+                                       {"who": True}, {"case": "Nobody v. None"}, {"case": "../../x"}, {"what": ["x"]}])
+    def test_refused(self, db, two, message, wrong):
+        assert self.make(two[0], message["id"], **wrong).status_code in (400, 404)
+        assert db.execute("SELECT COUNT(*) n FROM case_events").fetchone()["n"] == 0
+
+    def test_not_by_an_intern_or_an_outsider(self, app, db, two, asha, meera, message):
+        other = signed_in(app, _user("boss@example.com", role="admin"))
+        assert self.make(other, message["id"]).status_code == 404
+        mine = say(db, asha, to=meera.id, body="Read this")
+        db.commit()
+        assert self.make(signed_in(app, meera), mine["id"]).status_code == 403
+
+    def test_deleted_in_the_calendar_it_can_be_made_again(self, db, two, message):
+        a, _ = two
+        self.make(a, message["id"])
+        event = db.execute("SELECT id FROM case_events").fetchone()["id"]
+        assert a.delete(f"/api/calendar/events/{event}", headers=CSRF).status_code == 200
+        assert a.get(f"/api/chat/{message['chat']}/messages").get_json()["messages"][-1]["todo"] is None
+        assert self.make(a, message["id"]).status_code == 200

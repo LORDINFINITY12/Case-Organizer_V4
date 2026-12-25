@@ -62,7 +62,7 @@
       </form>
     </header>
 
-    <main class="ch-page" id="chat-page" data-me="{{ current_user.id }}">
+    <main class="ch-page" id="chat-page" data-me="{{ current_user.id }}" data-largest="{{ largest_file }}">
       <section class="ch-side" aria-label="Chats">
         <div class="ch-side-head">
           <h1>Chat</h1>
@@ -77,7 +77,7 @@
 
       <section class="ch-main" aria-label="Messages">
         <div class="ch-none" id="chat-none"><i class="fa-regular fa-comments" aria-hidden="true"></i><p>Choose a chat, or start a new one.</p></div>
-        <div class="ch-open" id="chat-open" hidden>
+        <div class="ch-open" id="chat-open" data-drop="Drop files here to send them" hidden>
           <header class="ch-head">
             <button type="button" class="ch-round ch-back" id="chat-back" aria-label="Back to all chats"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
             <span id="chat-face"></span>
@@ -87,11 +87,18 @@
           <div class="ch-messages" id="chat-messages" role="log" aria-label="Messages" tabindex="0"></div>
           <form class="ch-write" id="chat-write">
             <div class="ch-editing" id="chat-editing" hidden><span>Editing your message</span><button type="button" class="btn-ghost ct-small" id="chat-edit-stop">Cancel</button></div>
+            <div class="ch-replying" id="chat-replying" hidden></div>
             <div class="ch-chosen" id="chat-chosen"></div>
-            <div class="ch-write-row">
-              {% if current_user.role != 'intern' %}
-              <button type="button" class="ch-round" id="chat-link" title="Link a case, a hearing or a file" aria-label="Link a case, a hearing or a file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>
-              {% endif %}
+            <button type="button" class="ch-once-choice" id="chat-once" aria-pressed="false" hidden><span class="ch-one" aria-hidden="true">1</span><span id="chat-once-text"></span></button>
+            <div class="ch-recording" id="chat-recording" hidden>
+              <button type="button" class="ch-round" id="chat-voice-drop" title="Discard" aria-label="Discard the voice message"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
+              <span class="ch-recording-dot" aria-hidden="true"></span>
+              <span id="chat-voice-time" role="timer">0:00</span>
+              <button type="button" class="ch-round ch-send" id="chat-voice-send" title="Send" aria-label="Send the voice message"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
+            </div>
+            <div class="ch-write-row" id="chat-row">
+              <button type="button" class="ch-round" id="chat-attach" title="Add" aria-label="Add a file, a photo or a link"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>
+              <input type="file" id="chat-file" multiple hidden>
               <textarea id="chat-text" class="ch-box" rows="1" maxlength="10000" placeholder="Write a message" aria-label="Write a message"></textarea>
               <button type="submit" class="ch-round ch-send" id="chat-send" title="Send" aria-label="Send"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
             </div>
@@ -103,6 +110,18 @@
     </main>
   </div>
 
+  <!-- The Manage Case form opens in here. -->
+  <div class="modal files-form-modal" id="files-form" hidden role="dialog" aria-modal="true" aria-labelledby="files-form-title">
+    <div class="modal-content is-wide">
+      <div class="modal-head">
+        <h3 id="files-form-title"></h3>
+        <button type="button" class="btn-ghost" id="files-form-close" aria-label="Close">✕</button>
+      </div>
+      <div id="form-host"></div>
+    </div>
+  </div>
+
+  {% include "_notes_modal.html" %}
   {% include "_doc_viewer.html" %}
 
   <div class="modal" id="confirmModal" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
