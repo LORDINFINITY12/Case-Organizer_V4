@@ -194,3 +194,11 @@ class TestMailServer:
         assert email._tls_for("smtp.example.com").verify_mode == ssl.CERT_REQUIRED
         monkeypatch.setattr(email.socket, "getaddrinfo", lambda *a: [(0, 0, 0, "", ("192.168.1.8", 0))])
         assert email._tls_for("mail.office").verify_mode == ssl.CERT_NONE
+
+
+class TestVoiceLength:
+    @pytest.mark.parametrize("given,kept", [("8.44", 8.4), ("inf", 36000), ("-3", 0), ("nan", None), ("x", None), ("1e400", 36000)])
+    def test_any_length_is_made_sense_of(self, auth_client, tmp_path, monkeypatch, given, kept):
+        monkeypatch.setattr(app_module, "FS_ROOT", tmp_path)
+        got = auth_client.post("/api/chat/upload", headers=CSRF, data={"seconds": given, "file": (io.BytesIO(b"\x1A\x45\xDF\xA3 sound"), "Voice message.webm")})
+        assert got.status_code == 200 and got.get_json()["file"]["seconds"] == kept

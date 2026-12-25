@@ -558,6 +558,7 @@ _CSP_DEFAULT_TEMPLATE = (
     "https://cdnjs.cloudflare.com https://unpkg.com; "
     "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com https://unpkg.com; "
     "img-src 'self' data: blob:; "
+    "media-src 'self' blob:; "
     "connect-src 'self'; "
     "frame-src 'self'; "
     "worker-src 'self' blob:; "
@@ -5501,9 +5502,9 @@ def api_chat_upload(conn):
     sent = request.files.getlist("file")
     if len(sent) != 1:
         raise FilesError("Send one file at a time.")
-    seconds = request.form.get("seconds", type=int)
+    seconds = request.form.get("seconds", type=float)
     found = chat_files.receive(conn, FS_ROOT, g.current_user, sent[0].save, sent[0].filename or "",
-                               None if seconds is None else min(max(seconds, 0), 36000))
+                               None if seconds is None or seconds != seconds else round(min(max(seconds, 0), 36000), 1))
     conn.commit()
     return {"file": found}
 

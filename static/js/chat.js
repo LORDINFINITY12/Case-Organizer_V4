@@ -100,29 +100,48 @@
   const openSent = (f, opener) => openDocViewer({ src: sentUrl(f), name: f.name, downloadHref: sentUrl(f, true), opener });
 
   let sounding = null;                          // one at a time
+  const players = new Map();                    // kept when a message is drawn again, or one being played would start over
   /** Play, a line to move along, and how long it is. */
   function player(f) {
+    if (players.has(f.id)) return players.get(f.id);
     const box = make('div', 'ch-player');
+    players.set(f.id, box);
     const b = make('button', 'ch-round');
     b.type = 'button';
-    const line = Object.assign(el('input'), { type: 'range', min: 0, max: 1000, value: 0 });
+    const line = Object.assign(el('input'), { type: 'range', min: 0, max: 1000, step: 'any', value: 0 });
     line.setAttribute('aria-label', 'Position');
+    const track = make('span', 'ch-line');
+    const past = make('i');
+    const knob = make('b');
+    track.append(past, knob, line);
     const time = make('small', '', f.seconds ? minutes(f.seconds) : '');
     let sound = null;
+    let frame = 0;
     const long = () => (sound && Number.isFinite(sound.duration) ? sound.duration : f.seconds || 0);
+    /** Drawn with every picture of the screen, so that it glides. */
+    const move = (part) => {
+      const p = Math.min(1, Math.max(0, part || 0));
+      line.value = p * 1000;
+      past.style.transform = `scaleX(${p})`;
+      knob.style.transform = `translateX(${p * 100}%)`;
+      const says = minutes(p && sound ? Math.min(sound.currentTime, long()) : long());
+      if (time.textContent !== says) time.textContent = says;
+    };
+    const follow = () => { move(sound.currentTime / long()); frame = requestAnimationFrame(follow); };
     const show = () => {
       const on = Boolean(sound && !sound.paused);
       b.innerHTML = icon(on ? 'fa-pause' : 'fa-play');
       b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+      cancelAnimationFrame(frame);
+      if (on) follow();
     };
     function ready() {
       if (sound) return;
       sound = new Audio(sentUrl(f));
       ['play', 'pause'].forEach((e) => sound.addEventListener(e, show));
-      sound.addEventListener('ended', () => { sound.currentTime = 0; });
-      sound.addEventListener('timeupdate', () => {
-        line.value = long() ? (sound.currentTime / long()) * 1000 : 0;
-        time.textContent = minutes(sound.currentTime || long());
+      sound.addEventListener('ended', () => {
+        move(1);
+        setTimeout(() => { if (sound.paused) { sound.currentTime = 0; move(0); } }, 350);
       });
       sound.addEventListener('error', () => { time.textContent = 'Cannot be played here'; });
     }
@@ -133,9 +152,14 @@
       sounding = sound;
       sound.play().catch(() => {});
     });
-    line.addEventListener('input', () => { ready(); if (long()) sound.currentTime = (line.value / 1000) * long(); });
+    line.addEventListener('input', () => {
+      ready();
+      const part = line.value / 1000;
+      if (long()) sound.currentTime = part * long();
+      move(part);
+    });
     show();
-    box.append(b, line, time);
+    box.append(b, track, time);
     return box;
   }
 
@@ -603,6 +627,7 @@
     S.sending = false;
     sounding?.pause();
     kept = new Map();
+    players.clear();
     days = new Map();
     const mine = ++S.opened;
     const c = chatOf(chat);
@@ -699,41 +724,125 @@
 
   // ---- writing -------------------------------------------------------------------
   function drawChosen() {
-    const chip = (inside, name, drop, state = '') => {
-      const box = make('div', `ch-link${state}`);
+    $id('chat-chosen').replaceChildren(...S.links.map((k) => {
+      const chip = make('div', 'ch-link');
       const x = make('button', 'icon-btn', '✕');
       x.type = 'button';
-      x.setAttribute('aria-label', `Take out ${name}`);
-      x.addEventListener('click', drop);
-      box.append(inside, x);
-      return box;
-    };
-    $id('chat-chosen').replaceChildren(
-      ...S.files.map((f) => {
-        const inside = document.createDocumentFragment();
-        if (f.preview) inside.append(Object.assign(make('img', 'ch-tiny'), { src: f.preview, alt: '' }));
-        else inside.append(...Object.assign(el('span'), { innerHTML: icon(fileIcon(f.name)) }).childNodes);
-        const text = make('span');
-        f.says = make('small', '', f.wrong || (f.done ? weight(f.size) : 'Sending…'));
-        text.append(make('b', '', f.name), f.says);
-        inside.append(text);
-        return chip(inside, f.name, () => dropFile(f), f.wrong ? ' is-wrong' : '');
-      }),
-      ...S.links.map((k) => chip(linkInside(k), k.label, () => { S.links = S.links.filter((o) => o !== k); drawChosen(); })),
-    );
+      x.setAttribute('aria-label', `Take out ${k.label}`);
+      x.addEventListener('click', () => { S.links = S.links.filter((o) => o !== k); drawChosen(); });
+      chip.append(linkInside(k), x);
+      return chip;
+    }));
     const photos = S.files.filter((f) => f.preview && !f.wrong).length;
     if (!photos) S.once = false;
     const one = $id('chat-once');
     one.hidden = !photos;
     one.setAttribute('aria-pressed', S.once);
     $id('chat-once-text').textContent = S.once ? `${photos > 1 ? 'Each photo' : 'The photo'} can be viewed once, then it is erased` : 'View Once';
+    drawBefore();
     drawButton();
   }
+
+  // ---- files about to be sent: the whole window, each file shown as it is -------------
+  const open = $id('chat-open');
+  const before = $id('chat-before');
+  const stage = $id('chat-stage');
+  const strip = $id('chat-strip');
+  let inView = null;
+  function drawBefore() {
+    const on = S.files.length > 0;
+    if (on === before.hidden) {
+      before.hidden = !on;
+      open.classList.toggle('has-files', on);
+      document.querySelectorAll('.topbar, .ch-side, .m-bottombar').forEach((n) => { n.inert = on; });
+      box.placeholder = on ? 'Add a caption' : 'Write a message';
+      fit();
+    }
+    if (!on) { inView = null; stage.replaceChildren(); strip.replaceChildren(); return; }
+    const old = inView;
+    if (!S.files.includes(inView)) [inView] = S.files;
+    for (const f of S.files) if (!f.slide) dressFile(f);
+    const plus = strip.querySelector('.ch-thumb-add') || addButton();
+    fill(stage, S.files.map((f) => f.slide));
+    fill(strip, [...S.files.map((f) => f.thumb), plus]);
+    if (inView !== old) lookAt(inView, false); else drawInView();
+  }
+  function dressFile(f) {
+    f.slide = make('div', 'ch-slide');
+    f.over = new AbortController();
+    f.thumb = make('div', 'ch-thumb');
+    const pick = make('button');
+    pick.type = 'button';
+    pick.setAttribute('aria-label', `Show ${f.name}`);
+    if (f.preview) pick.append(Object.assign(el('img'), { src: f.preview, alt: '' })); else pick.innerHTML = icon(fileIcon(f.name));
+    pick.addEventListener('click', () => { lookAt(f); if (!TOUCH) box.focus(); });
+    const x = make('button', 'ch-thumb-out', '✕');
+    x.type = 'button';
+    x.title = 'Take Out';
+    x.setAttribute('aria-label', `Take out ${f.name}`);
+    x.addEventListener('click', () => dropFile(f));
+    f.thumb.append(pick, x);
+  }
+  function addButton() {
+    const b = make('button', 'ch-thumb-add');
+    b.type = 'button';
+    b.title = 'Add';
+    b.setAttribute('aria-label', 'Add more');
+    b.innerHTML = icon('fa-plus');
+    b.addEventListener('click', () => attachMenu(b));
+    return b;
+  }
+  /** The name, size and state of the file in view, and its neighbours made ready. */
+  function drawInView() {
+    const at = S.files.indexOf(inView);
+    if (at < 0) return;
+    const f = inView;
+    $id('chat-before-name').textContent = f.name;
+    const says = $id('chat-before-size');
+    says.classList.toggle('is-wrong', Boolean(f.wrong));
+    says.textContent = f.wrong || [S.files.length > 1 ? `${at + 1} of ${S.files.length}` : '', weight(f.size), f.info,
+      f.done ? '' : f.part < 1 ? `Uploading ${Math.round(f.part * 100)}%` : 'Checking…'].filter(Boolean).join(', ');
+    S.files.forEach((o) => { o.thumb.classList.toggle('is-on', o === f); o.thumb.classList.toggle('is-wrong', Boolean(o.wrong)); });
+    $id('chat-before-prev').hidden = at === 0;
+    $id('chat-before-next').hidden = at === S.files.length - 1;
+    for (const near of S.files.slice(Math.max(0, at - 1), at + 2)) {
+      if (near.drawn) continue;
+      near.drawn = true;
+      FilePreview.draw(near.file, near.name, near.slide, { signal: near.over.signal, onInfo: (t) => { near.info = t; if (near === inView) drawInView(); } });
+    }
+  }
+  function lookAt(f, glide = true) {
+    inView = f;
+    drawInView();
+    stage.scrollTo({ left: f.slide.offsetLeft, behavior: glide ? 'smooth' : 'instant' });
+    f.thumb.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  const step = (by) => { const f = S.files[S.files.indexOf(inView) + by]; if (f) lookAt(f); };
+  let settling = 0;
+  stage.addEventListener('scroll', () => {      // swept with a finger
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      const f = S.files[Math.round(stage.scrollLeft / (stage.clientWidth || 1))];
+      if (f && f !== inView) { inView = f; drawInView(); f.thumb.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    }, 90);
+  });
+  new ResizeObserver(() => { if (inView) stage.scrollTo({ left: inView.slide.offsetLeft, behavior: 'instant' }); }).observe(stage);
+  // Back to the caption, so that Enter sends.
+  [['prev', -1], ['next', 1]].forEach(([id, by]) => $id(`chat-before-${id}`).addEventListener('click', () => { step(by); if (!TOUCH) box.focus(); }));
+  const noFiles = () => { S.sending = false; wrong(''); [...S.files].forEach(dropFile); if (!TOUCH) box.focus(); };
+  $id('chat-before-close').addEventListener('click', noFiles);
+  document.addEventListener('keydown', (e) => {
+    if (before.hidden || e.defaultPrevented || e.isComposing || document.querySelector('.app-dialog, .ch-menu')) return;
+    if (e.key === 'Escape') noFiles();
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (by && !e.altKey && !(e.target === box && box.value) && !e.target.closest?.('audio, video')) { e.preventDefault(); step(by); }
+  });
 
   /** Take files along: each goes up at once and is only seen when the message is sent. */
   function addFiles(files) {
     if (!files.length || S.editing || $id('chat-write').hidden || !key()) return;
     wrong('');
+    let first = null;
     for (const file of files) {
       const name = file.name || 'Picture.png';
       const why = !isCaseFile(name) ? `“${name}” cannot be sent. This kind of file is not accepted.`
@@ -741,12 +850,14 @@
           : !file.size ? `“${name}” is empty.`
             : S.files.length >= MOST_FILES ? `A message can have up to ${MOST_FILES} files.` : '';
       if (why) { wrong(why); continue; }
-      const f = { name, size: file.size, done: null, wrong: '', stop: new AbortController() };
-      if (/\.(png|jpe?g|gif|webp)$/i.test(name)) f.preview = URL.createObjectURL(file);
+      const f = { file, name, size: file.size, part: 0, done: null, wrong: '', stop: new AbortController() };
+      if (FilePreview.kindOf(name) === 'picture') f.preview = URL.createObjectURL(file);
+      first ||= f;
       S.files = [...S.files, f];
       upload(file, f).then(() => { drawChosen(); if (S.sending) sendNow(); });
     }
     drawChosen();
+    if (first) lookAt(first, false);
     if (!TOUCH) box.focus();
   }
   async function upload(file, f, seconds = null) {
@@ -754,18 +865,25 @@
     data.append('file', file, f.name);
     if (seconds !== null) data.append('seconds', seconds);
     const r = await uploadWithProgress('/api/chat/upload', data, (part) => {
-      if (f.says?.isConnected && !f.done) f.says.textContent = part < 1 ? `${Math.round(part * 100)}%` : 'Checking…';
+      f.part = part;
+      if (f === inView) drawInView();
     }, f.stop?.signal);
     if (r.ok && r.data?.ok) f.done = r.data.file;
     else f.wrong = r.data?.msg || 'This could not be sent. Take it out and try again.';
   }
   $id('chat-once').addEventListener('click', () => { S.once = !S.once; drawChosen(); if (!TOUCH) box.focus(); });
+  /** Its preview is over: sent, or taken out. */
+  function letGo(f) {
+    f.over?.abort();
+    if (f.preview) URL.revokeObjectURL(f.preview);
+  }
   function dropFile(f) {
     f.stop.abort();
     if (f.done) send(`/api/chat/file/${f.done.id}`, undefined, 'DELETE').catch(() => {});
-    if (f.preview) URL.revokeObjectURL(f.preview);
+    letGo(f);
+    const at = S.files.indexOf(f);
     S.files = S.files.filter((o) => o !== f);
-    drawChosen();
+    if (f === inView && S.files.length) { inView = S.files[Math.min(at, S.files.length - 1)]; drawChosen(); lookAt(inView, false); } else drawChosen();
   }
 
   function drawReply() {
@@ -829,6 +947,7 @@
             history.replaceState({}, '', `/chat?chat=${got.chat}`);
           }
         }
+        draft.files.forEach(letGo);
         if (S.chat === got.chat) {
           S.msgs.set(got.message.id, got.message);
           S.fresh = null;
@@ -852,7 +971,7 @@
   });
   box.addEventListener('input', () => { fit(); drawButton(); });
   box.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { if (S.editing) stopEdit(); else if (S.reply) { S.reply = null; drawReply(); } }
+    if (e.key === 'Escape' && (S.editing || S.reply)) { e.preventDefault(); if (S.editing) stopEdit(); else { S.reply = null; drawReply(); } }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing || TOUCH) return;
     e.preventDefault();
     sendNow();
@@ -1067,20 +1186,19 @@
     box.focus();
   }
 
-  const picker = $id('chat-file');
-  picker.accept = CASE_FILE_ACCEPT;
-  picker.addEventListener('change', () => { addFiles([...picker.files]); picker.value = ''; });
-  $id('chat-attach').addEventListener('click', (e) => {
-    if (INTERN) { picker.click(); return; }
-    menu(e.currentTarget, [['File or Photo', 'fa-file-arrow-up', () => picker.click()], ['Case, Hearing or Case File', 'fa-link', linkWindow]]);
-  });
-  box.addEventListener('paste', (e) => {
+  $id('chat-file').accept = CASE_FILE_ACCEPT;
+  ['chat-file', 'chat-photo'].forEach((id) => $id(id).addEventListener('change', (e) => { addFiles([...e.target.files]); e.target.value = ''; }));
+  function attachMenu(by) {
+    menu(by, [['Photo', 'fa-image', () => $id('chat-photo').click()], ['File', 'fa-file-lines', () => $id('chat-file').click()],
+      ...(INTERN ? [] : [['Case, Hearing or Case File', 'fa-link', linkWindow]])]);
+  }
+  $id('chat-attach').addEventListener('click', (e) => attachMenu(e.currentTarget));
+  document.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])];
-    if (!files.length) return;
+    if (!files.length || !(e.target === document.body || open.contains(e.target))) return;
     e.preventDefault();
     addFiles(files);
   });
-  const open = $id('chat-open');
   const carries = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
   ['dragenter', 'dragover'].forEach((t) => window.addEventListener(t, (e) => {
     if (!carries(e)) return;
@@ -1100,6 +1218,48 @@
 
   // ---- voice messages --------------------------------------------------------------
   let voice = null;
+  /** The sound as it comes in, newest at the right.  Returns how to end it. */
+  function listen(stream) {
+    const canvas = $id('chat-wave');
+    const pen = canvas.getContext('2d');
+    const EVERY = 55;                           // ms for one bar
+    let ear;
+    try { ear = new AudioContext(); } catch { return () => {}; }
+    ear.resume().catch(() => {});
+    const hear = ear.createAnalyser();
+    hear.fftSize = 2048;
+    ear.createMediaStreamSource(stream).connect(hear);
+    const now = new Float32Array(hear.fftSize);
+    const bars = [];
+    const began = performance.now();
+    let last = began;
+    let loud = 0;
+    let any = false;
+    let said = false;
+    let frame = requestAnimationFrame(function draw(at) {
+      frame = requestAnimationFrame(draw);
+      hear.getFloatTimeDomainData(now);
+      loud = Math.max(loud, Math.sqrt(now.reduce((s, v) => s + v * v, 0) / now.length));
+      if (at - last > 1000) last = at - EVERY;  // the page was hidden meanwhile
+      while (at - last >= EVERY) { bars.unshift(loud); last += EVERY; loud = 0; }
+      any ||= bars[0] > 0.002;
+      if (any ? said : !said && at - began > 3000) { said = !any; wrong(said ? 'No sound is reaching the microphone.' : ''); }
+      const sharp = window.devicePixelRatio || 1;
+      const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+      if (canvas.width !== Math.round(w * sharp) || canvas.height !== Math.round(h * sharp)) Object.assign(canvas, { width: Math.round(w * sharp), height: Math.round(h * sharp) });
+      pen.setTransform(sharp, 0, 0, sharp, 0, 0);
+      pen.clearRect(0, 0, w, h);
+      pen.fillStyle = getComputedStyle(canvas).color;
+      const fits = Math.ceil(w / 5) + 2;
+      bars.length = Math.min(bars.length, fits);
+      const on = Math.max(0, (at - last) / EVERY) * 5;
+      for (let i = 0; i < fits; i += 1) {
+        const tall = Math.max(3, Math.min(1, ((bars[i] || 0) * 6) ** 0.6) * h);
+        pen.fillRect(w - 3 - on - i * 5, (h - tall) / 2, 3, tall);
+      }
+    });
+    return () => { cancelAnimationFrame(frame); ear.close().catch(() => {}); };
+  }
   async function startVoice() {
     if (voice) return;
     const mine = { parts: [], began: 0 };
@@ -1119,6 +1279,7 @@
     mine.began = Date.now();
     $id('chat-row').hidden = true;
     $id('chat-recording').hidden = false;
+    mine.deaf = listen(mine.stream);
     const show = () => {
       const n = (Date.now() - mine.began) / 1000;
       $id('chat-voice-time').textContent = minutes(n);
@@ -1134,13 +1295,16 @@
     voice = null;
     if (!v?.recorder) return Promise.resolve(null);
     clearInterval(v.timer);
+    v.deaf();
+    wrong('');
     $id('chat-row').hidden = false;
     $id('chat-recording').hidden = true;
     return new Promise((resolve) => {
       v.recorder.addEventListener('stop', () => {
         v.stream.getTracks().forEach((t) => t.stop());
-        resolve({ file: new Blob(v.parts, { type: VOICE[0].split(';')[0] }), seconds: Math.max(1, Math.round((Date.now() - v.began) / 1000)) });
+        resolve({ file: new Blob(v.parts, { type: VOICE[0].split(';')[0] }), seconds: Math.max(1, v.length) });
       });
+      v.length = Math.round((Date.now() - v.began) / 100) / 10;
       v.recorder.stop();
     });
   }
@@ -1222,7 +1386,12 @@
     const p = new URLSearchParams(location.search);
     return { chat: Number(p.get('chat')) || null, to: Number(p.get('to')) || null, message: Number(p.get('message')) || null };
   };
-  window.addEventListener('popstate', () => openChat(fromUrl(), { push: false }));
+  window.addEventListener('popstate', () => {
+    if (S.files.length) {                       // Back leaves the files, not the chat
+      noFiles();
+      history.pushState({}, '', S.chat ? `/chat?chat=${S.chat}` : `/chat?to=${S.to}`);
+    } else openChat(fromUrl(), { push: false });
+  });
   (async () => {
     try {
       const [got] = await Promise.all([load('/api/chat/updates?here=1'), getPeople()]);

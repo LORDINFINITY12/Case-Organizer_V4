@@ -55,7 +55,7 @@ def _picture_size(path: Path) -> tuple:
 
 
 def receive(conn: sqlite3.Connection, root: Path, me: Mapping[str, Any], save: Callable[[Path], Any], name: str,
-            seconds: Optional[int] = None) -> Dict[str, Any]:
+            seconds: Optional[float] = None) -> Dict[str, Any]:
     """Take in one file.  Only its sender can see it until it is in a message."""
     sweep(conn, root)
     if conn.execute("SELECT COUNT(*) n FROM chat_files WHERE user_id = ? AND message_id IS NULL", (me["id"],)).fetchone()["n"] >= _WAITING:

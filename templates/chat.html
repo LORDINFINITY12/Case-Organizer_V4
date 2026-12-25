@@ -85,6 +85,19 @@
             <button type="button" class="btn-ghost ct-small" id="chat-group" hidden></button>
           </header>
           <div class="ch-messages" id="chat-messages" role="log" aria-label="Messages" tabindex="0"></div>
+          <!-- Files about to be sent fill the window; the caption is the message box below. -->
+          <div class="ch-before" id="chat-before" role="group" aria-label="Files to send" hidden>
+            <header class="ch-before-head">
+              <button type="button" class="ch-round" id="chat-before-close" title="Do Not Send" aria-label="Do not send these files"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+              <div class="ch-before-text"><b id="chat-before-name"></b><small id="chat-before-size" role="status"></small></div>
+            </header>
+            <div class="ch-stage-box">
+              <div class="ch-stage" id="chat-stage"></div>
+              <button type="button" class="ch-round ch-step" id="chat-before-prev" aria-label="File before this" hidden><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></button>
+              <button type="button" class="ch-round ch-step is-next" id="chat-before-next" aria-label="Next file" hidden><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></button>
+            </div>
+            <div class="ch-strip" id="chat-strip"></div>
+          </div>
           <form class="ch-write" id="chat-write">
             <div class="ch-editing" id="chat-editing" hidden><span>Editing your message</span><button type="button" class="btn-ghost ct-small" id="chat-edit-stop">Cancel</button></div>
             <div class="ch-replying" id="chat-replying" hidden></div>
@@ -94,11 +107,13 @@
               <button type="button" class="ch-round" id="chat-voice-drop" title="Discard" aria-label="Discard the voice message"><i class="fa-solid fa-trash" aria-hidden="true"></i></button>
               <span class="ch-recording-dot" aria-hidden="true"></span>
               <span id="chat-voice-time" role="timer">0:00</span>
+              <canvas class="ch-wave" id="chat-wave" aria-hidden="true"></canvas>
               <button type="button" class="ch-round ch-send" id="chat-voice-send" title="Send" aria-label="Send the voice message"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
             </div>
             <div class="ch-write-row" id="chat-row">
               <button type="button" class="ch-round" id="chat-attach" title="Add" aria-label="Add a file, a photo or a link"><i class="fa-solid fa-paperclip" aria-hidden="true"></i></button>
               <input type="file" id="chat-file" multiple hidden>
+              <input type="file" id="chat-photo" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden>
               <textarea id="chat-text" class="ch-box" rows="1" maxlength="10000" placeholder="Write a message" aria-label="Write a message"></textarea>
               <button type="submit" class="ch-round ch-send" id="chat-send" title="Send" aria-label="Send"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i></button>
             </div>
@@ -147,6 +162,7 @@
   </script>
   <script src="{{ static_url('js/main.js') }}"></script>
   <script src="{{ static_url('js/court.js') }}"></script>
+  <script src="{{ static_url('js/preview.js') }}"></script>
   <script src="{{ static_url('js/chat.js') }}"></script>
 </body>
 </html>
