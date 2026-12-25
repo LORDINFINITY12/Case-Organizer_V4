@@ -226,6 +226,19 @@ class TestSignIn:
         assert "error=access_denied" in allow(person, ask(cid), answer="no").location
         assert "code=" not in allow(person, ask(cid), answer="no").location
 
+    def test_the_page_says_what_each_choice_means(self, app, test_user, test_admin, outside):
+        cid = register(outside).get_json()["client_id"]
+        for user, whole in ((test_user, False), (test_admin, True)):
+            person = app.test_client()
+            sign_in(person, user)
+            page = person.get("/oauth/authorize", base_url=BASE, query_string=ask(cid)).get_data(True)
+            for part in ("Connect ChatGPT", 'id="may-write"', 'id="may-read"', "goes to the bin", "Add, change or delete anything", "is sent to ChatGPT"):
+                assert part in page
+            assert ("delete a whole case" in page) is whole
+            assert re.search(r'value="write"[^>]*checked', page) and not re.search(r'value="read"[^>]*checked', page)
+        page = person.get("/oauth/authorize", base_url=BASE, query_string=ask(cid, scope="read")).get_data(True)
+        assert re.search(r'value="read"[^>]*checked', page) and not re.search(r'value="write"[^>]*checked', page)
+
     def test_allow_needs_the_page(self, app, test_user, outside):
         person = app.test_client()
         sign_in(person, test_user)

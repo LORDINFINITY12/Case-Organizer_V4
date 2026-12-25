@@ -1,3 +1,22 @@
+{# Where the person allows ChatGPT or Claude (oauth_authorize).  Each choice
+   says what the tools of services/mcp.py can do with it: keep them the same. #}
+{% set admin = current_user and current_user.role == 'admin' %}
+{% set choices = [
+  ('write', 'Read and Change', [
+    ('folder', 'Cases', 'Open, create and update them, with parties, court details, applications and notes.' ~ (' Rename or delete a whole case.' if admin else '')),
+    ('file-lines', 'Files', 'Read all, scans too. Add, rename, move and delete. What is deleted goes to the bin.'),
+    ('calendar-days', 'Calendar', 'Add, change and delete entries. Note what happened at a hearing and the next date.'),
+    ('scale-balanced', 'Case Law', 'Search and read judgments, and add new ones.'),
+    ('clipboard-list', 'Office Reports', 'Make them and save the PDF in the case.'),
+    ('ban', 'Never', 'Users, passwords, settings and chat. It cannot empty the bin.')]),
+  ('read', 'Only Read', [
+    ('folder', 'Cases', 'Find and open them, with parties, court details, applications and notes.'),
+    ('file-lines', 'Files', 'Read and download all, scans too.'),
+    ('calendar-days', 'Calendar', 'See hearings, filings, deadlines and tasks.'),
+    ('scale-balanced', 'Case Law', 'Search and read judgments.'),
+    ('clipboard-list', 'Office Reports', 'Read those already made.'),
+    ('ban', 'Never', 'Add, change or delete anything. Users, passwords, settings and chat stay closed.')]),
+] %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -11,6 +30,7 @@
               const saved = localStorage.getItem(KEY);
               const wantsDark = saved ? (saved === 'dark')
                   : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+              // Force dark by default unless user explicitly chose light
               const defaultDark = true;
               const useDark = saved ? (saved === 'dark') : defaultDark || wantsDark;
               if (useDark) document.documentElement.setAttribute('data-theme', 'dark');
@@ -25,72 +45,40 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   {% include '_pwa_head.html' %}
 </head>
-<body data-role="{{ current_user.role if current_user else '' }}">
-  <div class="app-shell">
-    <header class="topbar">
-      <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
-      <div class="spacer"></div>
-      {% if current_user %}
-        <div class="user" data-user-menu>
-          <span class="user-menu-toggle"
-                role="button"
-                tabindex="0"
-                data-user-menu-toggle
-                aria-haspopup="menu"
-                aria-expanded="false"
-                aria-label="Toggle account menu"
-                title="Account menu">
-            <span class="user-email-display">{{ current_user.display_name or current_user.email }}</span>
-            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
-          </span>
-          <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
-            {% include "_user_menu.html" %}
-          </div>
-        </div>
-      {% endif %}
-      {% if not current_user %}
-        <div class="user">Guest</div>
-      {% endif %}
-      <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
-        <i class="fa-solid fa-moon"></i>
-      </button>
-      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="logout" title="Logout">
-          <i class="fa-solid fa-right-from-bracket"></i>
-        </button>
-      </form>
-    </header>
-
-    <main class="connect-page enter-animate">
-      <form method="post" class="modal-content" aria-labelledby="connect-title">
-        {% if problem %}
-        <div class="modal-head"><h3 id="connect-title">Cannot Connect</h3></div>
-        <p class="app-dialog-text">{{ problem }}</p>
-        <div class="modal-actions"><a class="btn-ghost" href="{{ url_for('home') }}">Home</a></div>
-        {% else %}
-        {{ csrf_input }}
-        <div class="modal-head"><h3 id="connect-title">Connect {{ name if name != own else 'a Program' }}</h3></div>
-        <p class="app-dialog-text">{{ name }} will work in Case Organizer as {{ current_user.display_name or current_user.email }}.</p>
-        <div class="cls-mode-tabs" role="radiogroup" aria-label="Access">
-          <label class="cls-mode-tab"><input type="radio" name="may" value="write" {{ '' if only_read else 'checked' }}>Read and Change</label>
-          <label class="cls-mode-tab"><input type="radio" name="may" value="read" {{ 'checked' if only_read else '' }}>Only Read</label>
-        </div>
-        <p class="app-dialog-text form-help">Cases, files, calendar, case law and office reports.<br>You can disconnect it in My Account.</p>
-        <div class="modal-actions">
-          <button type="submit" name="answer" value="no" class="btn-ghost">Cancel</button>
-          <button type="submit" name="answer" value="allow" class="btn-primary">Allow</button>
-        </div>
-        {% endif %}
-      </form>
-    </main>
+<body class="login-body">
+  <div class="login-card connect-card login-enter">
+    <div class="login-icon"><i class="fa-solid fa-scale-balanced"></i></div>
+    {% if problem %}
+    <h1>Cannot Connect</h1>
+    <p>{{ problem }}</p>
+    <footer class="login-foot"><a href="{{ url_for('home') }}">Go to Case Organizer</a></footer>
+    {% else %}
+    <h1>Connect {{ name if name != own else 'a Program' }}</h1>
+    <p>It will work as {{ current_user.display_name or current_user.email }}</p>
+    <form method="post">
+      {{ csrf_input }}
+      <div class="cls-mode-tabs" role="radiogroup" aria-label="What it may do">
+        {% for value, label, rows in choices %}
+        <label class="cls-mode-tab"><input type="radio" name="may" value="{{ value }}" aria-describedby="may-{{ value }}"
+          {{ 'checked' if (value == 'read') == only_read else '' }}>{{ label }}</label>
+        {% endfor %}
+      </div>
+      <div class="connect-says">
+        {% for value, label, rows in choices %}
+        <dl id="may-{{ value }}" class="is-{{ value }}">
+          {% for icon, what, says in rows %}
+          <div><i class="fa-solid fa-{{ icon }}" aria-hidden="true"></i><dt>{{ what }}</dt><dd>{{ says }}</dd></div>
+          {% endfor %}
+        </dl>
+        {% endfor %}
+      </div>
+      <div class="connect-answer">
+        <button type="submit" name="answer" value="no" class="btn-ghost">Cancel</button>
+        <button type="submit" name="answer" value="allow" class="btn-primary">Allow</button>
+      </div>
+    </form>
+    <footer class="login-foot">What it opens is sent to {{ name if name != own else 'that program' }}. It stays connected until you disconnect it in My Account.</footer>
+    {% endif %}
   </div>
-
-  <script nonce="{{ csp_nonce }}">
-    window.CaseOrg = Object.assign(window.CaseOrg || {}, {
-      isAdmin: {{ 'true' if current_user and current_user.role == 'admin' else 'false' }}
-    });
-  </script>
-  <script src="{{ static_url('js/main.js') }}"></script>
 </body>
 </html>
