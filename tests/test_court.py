@@ -529,6 +529,22 @@ def test_a_database_from_4_12_is_brought_up(tmp_path):
     assert court.next_hearings(conn, SOON)[0]["court"]["case_no"] == SLP["case_no"]
 
 
+def test_an_upgrade_is_kept_without_another_save(app):
+    from services import db as D
+
+    conn = D.open_app_db_direct()
+    conn.execute("UPDATE app_meta SET value = '13' WHERE key = 'schema_version'")
+    conn.commit()
+    conn.close()
+    conn = D.open_app_db_direct()
+    assert not conn.in_transaction
+    conn.close()
+    import sqlite3
+
+    kept = sqlite3.connect(D._app_db_path()).execute("SELECT value FROM app_meta WHERE key = 'schema_version'").fetchone()
+    assert kept[0] == str(D._SCHEMA_VERSION)
+
+
 class TestPages:
     @pytest.mark.parametrize("url", ["/case", "/report"])
     def test_a_case_has_a_page(self, staff, url):

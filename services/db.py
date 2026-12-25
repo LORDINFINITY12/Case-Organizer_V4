@@ -1019,6 +1019,8 @@ def open_app_db_direct() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON')
     _ensure_schema(conn)
+    if conn.in_transaction:             # an upgrade is kept at once, not with the next save
+        conn.commit()
     return conn
 
 
