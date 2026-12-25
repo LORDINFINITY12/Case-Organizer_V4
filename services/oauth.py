@@ -216,6 +216,11 @@ def end(conn: sqlite3.Connection, grant: int, user_id: Optional[int] = None) -> 
     return bool(conn.execute(f"DELETE FROM oauth_grants WHERE id = ?{mine}", (grant, *([] if user_id is None else [user_id]))).rowcount)
 
 
+def there_already(conn: sqlite3.Connection, user_id: int, client: str) -> List[Dict[str, Any]]:
+    """What this app was allowed before.  ChatGPT keeps that when its plugin is removed."""
+    return [g for g in connections(conn, user_id) if g["client_id"] == client]
+
+
 def end_all(conn: sqlite3.Connection, user_id: int) -> None:
     conn.execute("DELETE FROM oauth_grants WHERE user_id = ?", (user_id,))
 

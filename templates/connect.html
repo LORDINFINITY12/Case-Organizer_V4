@@ -54,7 +54,8 @@
     <footer class="login-foot"><a href="{{ url_for('home') }}">Go to Case Organizer</a></footer>
     {% else %}
     <h1>Connect {{ name if name != own else 'a Program' }}</h1>
-    <p>It will work as {{ current_user.display_name or current_user.email }}</p>
+    <p>It will work as {{ current_user.display_name or current_user.email }}{% if before %}.<br>
+      It already has access, allowed {{ when(before.created_at) }}. Cancel takes that away.{% endif %}</p>
     <form method="post">
       {{ csrf_input }}
       <div class="cls-mode-tabs" role="radiogroup" aria-label="What it may do">

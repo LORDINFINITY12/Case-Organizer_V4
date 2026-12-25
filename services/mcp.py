@@ -861,7 +861,19 @@ def _what(t: Tool, given: Mapping[str, Any], found: Mapping[str, Any]) -> str:
     return ": ".join(filter(None, (t.title, about, str(where))))
 
 
-def answer(body: Any, headers: Mapping[str, str], app: App, *, write: bool, base: str = "", note: Callable[[str], None],
+# What an assistant may ask before anyone has signed in.  Nothing here opens the
+# office: `answer` is given no app, so a tool could not reach it by mistake.
+BEFORE_SIGN_IN = ("initialize", "server/discover", "notifications/initialized", "ping", "tools/list", "tools/call")
+
+
+def _sign_in_first(base: str) -> Dict[str, Any]:
+    why = "Sign in to Case Organizer first"
+    return {"content": [{"type": "text", "text": why + ". Ask the person to connect it; nothing was opened."}], "isError": True, "_meta": {
+        "mcp/www_authenticate": [f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource", '
+                                 f'scope="read write", error="insufficient_scope", error_description="{why}"']}}
+
+
+def answer(body: Any, headers: Mapping[str, str], app: Optional[App], *, write: bool, base: str = "", note: Optional[Callable[[str], None]],
            version: str = "") -> Tuple[int, Optional[Dict[str, Any]]]:
     """(HTTP status, JSON or None) for one message."""
     if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or not isinstance(body.get("method", ""), str):
@@ -899,7 +911,7 @@ def answer(body: Any, headers: Mapping[str, str], app: App, *, write: bool, base
         elif method == "tools/list":
             result = {"tools": listed(write), **kept}
         elif method == "tools/call":
-            result = call(app, params.get("name"), params.get("arguments"), write=write, note=note)
+            result = _sign_in_first(base) if app is None else call(app, params.get("name"), params.get("arguments"), write=write, note=note)
         else:
             raise Failed(-32601, "Method not found", 404 if modern else 200)
     except Failed as exc:

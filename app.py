@@ -2090,6 +2090,9 @@ def oauth_authorize():
         return render_template("connect.html", problem="Your account cannot connect an assistant."), 403
     if request.method == "POST":
         if request.form.get("answer") != "allow":
+            for old in oauth.there_already(conn, user["id"], client):       # No means no, also to what it kept
+                oauth.end(conn, old["id"], user["id"])
+            conn.commit()
             return answer(error="access_denied")
         code = oauth.allow(conn, user["id"], client, back, asked["code_challenge"], write=request.form.get("may") == "write")
         conn.commit()
@@ -2098,7 +2101,8 @@ def oauth_authorize():
     # The answer to the form leads to the assistant, which the page has to permit.
     at = urlsplit(back)
     g.form_may_lead_to = f"{at.scheme}://{at.netloc}"
-    return render_template("connect.html", name=name, own=oauth.OWN, only_read=set(asked.get("scope", "").split()) - {"offline_access"} == {"read"})
+    before = next(iter(oauth.there_already(conn, user["id"], client)), None)
+    return render_template("connect.html", name=name, own=oauth.OWN, before=before, when=lambda t: datetime.fromtimestamp(t).strftime("%d %b %Y, %H:%M"), only_read=set(asked.get("scope", "").split()) - {"offline_access"} == {"read"})
 
 
 @app.post("/oauth/token")
@@ -2174,6 +2178,12 @@ def assistant_calls():
     conn.commit()                           # nothing is held while the tools use the database
     if grant is None:
         base = _own_address()
+        body = request.get_json(silent=True) if request.method == "POST" and base and "Authorization" not in request.headers else None
+        if isinstance(body, dict) and body.get("method") in mcp.BEFORE_SIGN_IN:
+            # As OpenAI asks: a chat that cannot see the tools never offers the
+            # sign-in.  Their names are told, and using any of them asks for it.
+            status, found = mcp.answer(body, request.headers, None, write=True, base=base, note=None)
+            return _oauth_reply(found, status) if found is not None else ("", status)
         reply = _oauth_reply({"error": "invalid_token" if secret else "unauthorized"}, 401)
         reply.headers["WWW-Authenticate"] = "Bearer " + ('error="invalid_token", ' if secret else "") + (
             f'resource_metadata="{base}/.well-known/oauth-protected-resource", ' if base else "") + 'scope="read write"'

@@ -712,7 +712,30 @@ class TestWalls:
     def test_a_cookie_does_not_open_the_tools(self, app, test_user, root):
         person = app.test_client()
         sign_in(person, test_user)
-        assert person.post("/mcp", base_url=BASE, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code == 401
+        for name in mcp.TOOLS:
+            said = person.post("/mcp", base_url=BASE, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": name, "arguments": {"case": "2026/Dec/A v. B"}}}).get_json()["result"]
+            assert said["isError"] and "structuredContent" not in said and "Sign in" in said["content"][0]["text"]
+
+    def test_before_sign_in_only_the_names_are_told(self, app, outside, case, monkeypatch):
+        """ChatGPT's cloud offers the sign-in only for tools that it can see."""
+        def say(method, params=None, **headers):
+            return outside.post("/mcp", base_url=BASE, headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+        import app as module
+        monkeypatch.setattr(module, "_acting_app", lambda *a: pytest.fail("the office was opened"))
+        assert say("initialize", {"protocolVersion": "2025-11-25"}).get_json()["result"]["serverInfo"]["icons"]
+        tools = say("tools/list").get_json()["result"]["tools"]
+        assert len(tools) == len(mcp.TOOLS) and all(t["securitySchemes"][0]["type"] == "oauth2" for t in tools)
+        asks = say("tools/call", {"name": "find_cases", "arguments": {}}).get_json()["result"]["_meta"]["mcp/www_authenticate"][0]
+        assert f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"' in asks and "error=" in asks and "error_description=" in asks
+        # A sign-in that is over, or made up, still gets nothing at all; so does looking without asking.
+        for secret in ("Bearer made-up", "Bearer ", "Basic eA==", ""):
+            assert say("tools/list", Authorization=secret).status_code == 401, secret
+        assert outside.get("/mcp", base_url=BASE).status_code == 401
+        for odd in ("resources/list", "tools/anything", ""):
+            assert say(odd).status_code == 401
+        big = outside.post("/mcp", base_url=BASE, data=b'{"method":"ping","x":"' + b"a" * 30_000_000 + b'"}', content_type="application/json")
+        assert big.status_code in (400, 401, 413)
 
     def test_acting_cannot_be_sent(self, outside, test_admin):
         for name in ("caseorg.acting", "Caseorg-Acting", "caseorg_acting"):
@@ -763,6 +786,28 @@ def test_chatgpts_cloud_signs_in_and_stays(app, outside, test_user):
     again = outside.post("/oauth/token", base_url=BASE, data={
         "grant_type": "refresh_token", "refresh_token": given["refresh_token"], "client_id": cid}).get_json()
     assert rpc(outside, again["access_token"], "tools/list").get_json()["result"]["tools"]
+
+
+def test_cancel_takes_back_what_the_app_kept(app, outside, test_user, test_admin):
+    """ChatGPT keeps its permission when the plugin is removed, and uses it while the window is still open."""
+    who, back = "https://chatgpt.com/oauth/codex/client.json", "http://127.0.0.1:45921/callback"
+
+    def let_in(user):
+        with app.test_client() as person:
+            sign_in(person, user)
+            code = parse_qs(urlsplit(allow(person, ask(who, back)).location).query)["code"][0]
+        return token(outside, code, who, redirect_uri=back).get_json()["access_token"]
+
+    mine, theirs = let_in(test_user), let_in(test_admin)
+    with app.test_client() as person:
+        sign_in(person, test_user)
+        page = person.get("/oauth/authorize", base_url=BASE, query_string=ask(who, back)).get_data(as_text=True)
+        assert "already has access" in page and "Cancel takes that away" in page
+        assert rpc(outside, mine, "ping").status_code == 200                     # looking changes nothing
+        assert "error=access_denied" in allow(person, ask(who, back), answer="no").location
+        assert "already has access" not in person.get("/oauth/authorize", base_url=BASE, query_string=ask(who, back)).get_data(as_text=True)
+    assert rpc(outside, mine, "ping").status_code == 401
+    assert rpc(outside, theirs, "ping").status_code == 200
 
 
 def test_the_server_shows_its_face(gpt, outside):
