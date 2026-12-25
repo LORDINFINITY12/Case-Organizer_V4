@@ -11,7 +11,6 @@
               const saved = localStorage.getItem(KEY);
               const wantsDark = saved ? (saved === 'dark')
                   : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-              // Force dark by default unless user explicitly chose light
               const defaultDark = true;
               const useDark = saved ? (saved === 'dark') : defaultDark || wantsDark;
               if (useDark) document.documentElement.setAttribute('data-theme', 'dark');
@@ -26,27 +25,72 @@
   <meta name="csrf-token" content="{{ csrf_token }}">
   {% include '_pwa_head.html' %}
 </head>
-<body class="login-body">
-  <div class="login-card login-enter">
-    <div class="login-icon"><i class="fa-solid fa-scale-balanced"></i></div>
-    <h1>Case Organizer</h1>
-    {% include '_flash.html' %}
-    {% if problem %}
-    <p>{{ problem }}</p>
-    <footer class="login-foot"><a href="{{ url_for('home') }}">Go to Case Organizer</a></footer>
-    {% else %}
-    <p><strong>{{ name }}</strong> wants to use Case Organizer as {{ current_user.display_name or current_user.email }}.</p>
-    <form method="post" class="login-form connect-form">
-      {{ csrf_input }}
-      <label><input type="radio" name="may" value="write" {{ '' if only_read else 'checked' }}> Read and change
-        <small>Cases, files, calendar, case law and office reports</small></label>
-      <label><input type="radio" name="may" value="read" {{ 'checked' if only_read else '' }}> Only read
-        <small>It can look, but not change anything</small></label>
-      <button type="submit" name="answer" value="allow" class="btn-primary">Allow</button>
-      <button type="submit" name="answer" value="no" class="btn-secondary">Cancel</button>
-    </form>
-    <footer class="login-foot">You can disconnect it in My Account.</footer>
-    {% endif %}
+<body data-role="{{ current_user.role if current_user else '' }}">
+  <div class="app-shell">
+    <header class="topbar">
+      <a href="{{ url_for('home') }}" class="brand">Case Organizer</a>
+      <div class="spacer"></div>
+      {% if current_user %}
+        <div class="user" data-user-menu>
+          <span class="user-menu-toggle"
+                role="button"
+                tabindex="0"
+                data-user-menu-toggle
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-label="Toggle account menu"
+                title="Account menu">
+            <span class="user-email-display">{{ current_user.display_name or current_user.email }}</span>
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </span>
+          <div class="user-menu-panel" data-user-menu-panel role="menu" hidden>
+            {% include "_user_menu.html" %}
+          </div>
+        </div>
+      {% endif %}
+      {% if not current_user %}
+        <div class="user">Guest</div>
+      {% endif %}
+      <button id="theme-toggle" class="theme-toggle" title="Toggle theme" aria-label="Toggle theme">
+        <i class="fa-solid fa-moon"></i>
+      </button>
+      <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="logout" title="Logout">
+          <i class="fa-solid fa-right-from-bracket"></i>
+        </button>
+      </form>
+    </header>
+
+    <main class="connect-page enter-animate">
+      <form method="post" class="modal-content" aria-labelledby="connect-title">
+        {% if problem %}
+        <div class="modal-head"><h3 id="connect-title">Cannot Connect</h3></div>
+        <p class="app-dialog-text">{{ problem }}</p>
+        <div class="modal-actions"><a class="btn-ghost" href="{{ url_for('home') }}">Home</a></div>
+        {% else %}
+        {{ csrf_input }}
+        <div class="modal-head"><h3 id="connect-title">Connect {{ name if name != own else 'a Program' }}</h3></div>
+        <p class="app-dialog-text">{{ name }} will work in Case Organizer as {{ current_user.display_name or current_user.email }}.</p>
+        <div class="cls-mode-tabs" role="radiogroup" aria-label="Access">
+          <label class="cls-mode-tab"><input type="radio" name="may" value="write" {{ '' if only_read else 'checked' }}>Read and Change</label>
+          <label class="cls-mode-tab"><input type="radio" name="may" value="read" {{ 'checked' if only_read else '' }}>Only Read</label>
+        </div>
+        <p class="app-dialog-text form-help">Cases, files, calendar, case law and office reports.<br>You can disconnect it in My Account.</p>
+        <div class="modal-actions">
+          <button type="submit" name="answer" value="no" class="btn-ghost">Cancel</button>
+          <button type="submit" name="answer" value="allow" class="btn-primary">Allow</button>
+        </div>
+        {% endif %}
+      </form>
+    </main>
   </div>
+
+  <script nonce="{{ csp_nonce }}">
+    window.CaseOrg = Object.assign(window.CaseOrg || {}, {
+      isAdmin: {{ 'true' if current_user and current_user.role == 'admin' else 'false' }}
+    });
+  </script>
+  <script src="{{ static_url('js/main.js') }}"></script>
 </body>
 </html>

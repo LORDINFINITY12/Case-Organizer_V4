@@ -908,9 +908,16 @@ input, select, textarea {
 .connected-app summary { cursor: pointer; margin-top: 8px; }
 .connected-app td { padding: 4px 16px 4px 0; vertical-align: top; }
 .connected-app td:first-child { white-space: nowrap; }
-.connect-form label { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; align-items: center; text-align: left; }
-.connect-form input { width: auto; margin: 0; }
-.connect-form small { grid-column: 2; color: var(--muted); }
+.connect-page { display: grid; place-items: center; min-height: calc(100dvh - 180px); padding: 24px 16px; }
+.connect-page form.modal-content { width: min(560px, 100%); border-radius: 16px; }
+.connect-page h3 { margin: 0; }
+.connect-page .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.connect-page a { text-decoration: none; }
+.connect-page .form-help { font-size: 13px; color: var(--muted); }
+.connect-page .cls-mode-tab { position: relative; text-align: center; }
+.connect-page .cls-mode-tab input { position: absolute; opacity: 0; }
+:root .connect-page .cls-mode-tab:has(:checked) { background: var(--accent); color: #fff; }
+.connect-page .cls-mode-tab:has(:focus-visible) { outline: 2px solid var(--text); outline-offset: -4px; }
 @media (max-width: 640px) {
     .settings-line { flex-wrap: wrap; }
     #assistant-address { flex-basis: 100%; }

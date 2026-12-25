@@ -2097,7 +2097,7 @@ def oauth_authorize():
     # The answer to the form leads to the assistant, which the page has to permit.
     at = urlsplit(back)
     g.form_may_lead_to = f"{at.scheme}://{at.netloc}"
-    return render_template("connect.html", name=name, only_read=asked.get("scope", "").split() == ["read"])
+    return render_template("connect.html", name=name, own=oauth.OWN, only_read=asked.get("scope", "").split() == ["read"])
 
 
 @app.post("/oauth/token")
